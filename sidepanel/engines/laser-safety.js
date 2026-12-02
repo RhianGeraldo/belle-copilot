@@ -160,7 +160,7 @@ export function isRegistroDeHoje(reg, app = null) {
   return false;
 }
 
-export function extrairSubzonasHistorico(nomeArea, historicoRegistros = [], codServ = "", perfilCliente = null) {
+export function extrairSubzonasHistorico(nomeArea, historicoRegistros = [], codServ = "", perfilCliente = null, codAgendamento = "") {
   if (!Array.isArray(historicoRegistros) || historicoRegistros.length === 0) {
     if (perfilCliente?.subzonas && codServ && perfilCliente.subzonas[codServ]) {
       return perfilCliente.subzonas[codServ].map(s => ({
@@ -232,7 +232,13 @@ export function extrairSubzonasHistorico(nomeArea, historicoRegistros = [], codS
   }
 
   // Separa registros gravados HOJE dos registros de sessões passadas reais
-  const regsHoje = regsArea.filter(r => isRegistroDeHoje(r));
+  const codAgAlvo = String(codAgendamento || "").trim();
+  const regsHoje = regsArea.filter(r => {
+    if (!isRegistroDeHoje(r)) return false;
+    const regCodAg = String(r.codAgendamento || r.cod_agendamento || r.codConsulta || r.cod_consulta || "").trim();
+    if (codAgAlvo && regCodAg && regCodAg !== codAgAlvo) return false;
+    return true;
+  });
   const regsPassados = regsArea.filter(r => !isRegistroDeHoje(r));
 
   // CASO A: Esta área JÁ FOI GRAVADA HOJE no prontuário!

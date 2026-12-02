@@ -79,39 +79,160 @@ export function obterDataHojeIso() {
   return agendaIso || localHoje;
 }
 
-export function verificarSeParametrosForamSalvos(app = null) {
-  if (parametrosJaSalvosNesteAtendimento) return true;
+function normalizarAreaSemCodigo(texto) {
+  const semCod = String(texto || "")
+    .replace(/^\d+\s*-\s*/, "")
+    .replace(/\[.*?\]/g, "")
+    .trim();
+  return normalizarNomeAreaParaMatch(semCod);
+}
 
+function registroCorrespondeAreaHoje(reg, areaAlvo) {
+  if (!reg || !areaAlvo) return false;
+
+  // Se ambos possuem codAgendamento explícito e são de agendamentos diferentes,
+  // um registro do 1º plano/agendamento não marca o 2º como gravado.
+  const regCodAg = String(reg.codAgendamento || reg.cod_agendamento || reg.codConsulta || reg.cod_consulta || "").trim();
+  const alvoCodAg = String(areaAlvo.codAgendamento || "").trim();
+  if (regCodAg && alvoCodAg && regCodAg !== alvoCodAg) {
+    return false;
+  }
+
+  const areaRegRaw = String(reg.area || "").trim();
+  const codAlvo = String(areaAlvo.codServ || areaAlvo.cod_servico || "").trim();
+  const ehCodReal = codAlvo && !/^555564\d+$/.test(codAlvo);
+
+  if (ehCodReal) {
+    const regCodServ = String(reg.codServ || reg.cod_serv || "").trim();
+    if (regCodServ && regCodServ === codAlvo) return true;
+    if (areaRegRaw.startsWith(`${codAlvo} -`) || areaRegRaw.startsWith(`${codAlvo}-`)) return true;
+  }
+
+  const nomeAlvoNorm = normalizarAreaSemCodigo(areaAlvo.nomeArea || areaAlvo.nome || areaAlvo.area || "");
+  const nomeRegNorm = normalizarAreaSemCodigo(areaRegRaw);
+  if (nomeAlvoNorm && nomeRegNorm) {
+    if (nomeRegNorm === nomeAlvoNorm) return true;
+    if (nomeAlvoNorm.length >= 4 && (nomeRegNorm.includes(nomeAlvoNorm) || nomeAlvoNorm.includes(nomeRegNorm))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function obterAreasEsperadasAtendimento() {
+  if (atendListaFormsLaser) {
+    const cards = atendListaFormsLaser.querySelectorAll(".atend-param-form-card");
+    if (cards && cards.length > 0) {
+      return Array.from(cards).map(card => ({
+        codServ: card.getAttribute("data-cod-serv") || "",
+        nomeArea: card.getAttribute("data-area-nome") || "",
+        codAgendamento: card.getAttribute("data-cod-agendamento") || ""
+      }));
+    }
+  }
+
+  const lista = (Array.isArray(state.currentListaServicosRegistro) && state.currentListaServicosRegistro.length > 0)
+    ? state.currentListaServicosRegistro
+    : (Array.isArray(state.currentServicosAgendadosHoje) ? state.currentServicosAgendadosHoje : []);
+
+  return lista.map((s, idx) => ({
+    codServ: s.codServ || s.cod_servico || "",
+    nomeArea: s.nome || s.nom_servico || s.procedimento || `Área #${idx + 1}`,
+    codAgendamento: s.codAgendamento || ""
+  }));
+}
+
+export function filtrarParametrosPendentesHoje(parametros, app = null) {
+  if (!Array.isArray(parametros) || parametros.length === 0) return [];
   const appAlvo = app || state.selectedAppointment;
   const registros = state.ultimosRegistrosLaserCliente || [];
   const registrosHoje = registros.filter(r => isRegistroDeHoje(r, appAlvo));
+  if (registrosHoje.length === 0) return parametros;
 
-  return registrosHoje.length > 0;
+  return parametros.filter(p => !registrosHoje.some(reg => registroCorrespondeAreaHoje(reg, p)));
+}
+
+export function analisarStatusGravacaoHoje(app = null, listaAreas = null) {
+  const appAlvo = app || state.selectedAppointment;
+  const registros = state.ultimosRegistrosLaserCliente || [];
+  const registrosHoje = registros.filter(r => isRegistroDeHoje(r, appAlvo));
+  const areas = Array.isArray(listaAreas) ? listaAreas : obterAreasEsperadasAtendimento();
+
+  if (areas.length === 0) {
+    const todos = Boolean(parametrosJaSalvosNesteAtendimento);
+    return {
+      totalAreas: 0,
+      salvasCount: 0,
+      pendentesCount: 0,
+      todosSalvos: todos,
+      parcialmenteSalvos: false,
+      registrosHojeCount: registrosHoje.length
+    };
+  }
+
+  let salvasCount = 0;
+  areas.forEach(area => {
+    if (registrosHoje.some(reg => registroCorrespondeAreaHoje(reg, area))) {
+      salvasCount++;
+    }
+  });
+
+  const pendentesCount = Math.max(0, areas.length - salvasCount);
+  const todosSalvos = pendentesCount === 0;
+  const parcialmenteSalvos = salvasCount > 0 && pendentesCount > 0;
+
+  return {
+    totalAreas: areas.length,
+    salvasCount,
+    pendentesCount,
+    todosSalvos,
+    parcialmenteSalvos,
+    registrosHojeCount: registrosHoje.length
+  };
+}
+
+export function verificarSeParametrosForamSalvos(app = null) {
+  const status = analisarStatusGravacaoHoje(app);
+  if (status.totalAreas > 0) {
+    return status.todosSalvos;
+  }
+  return Boolean(parametrosJaSalvosNesteAtendimento);
 }
 
 export function checarEAtualizarUIParametrosSalvos(app = null) {
   const appAlvo = app || state.selectedAppointment;
-  const jaSalvo = verificarSeParametrosForamSalvos(appAlvo);
+  const status = analisarStatusGravacaoHoje(appAlvo);
+
   if (btnSalvarParametrosLaser) {
     btnSalvarParametrosLaser.style.display = "none";
   }
-  if (jaSalvo) {
+
+  if (status.todosSalvos) {
     parametrosJaSalvosNesteAtendimento = true;
     if (atendStatusSalvarLaser) {
       atendStatusSalvarLaser.style.display = "block";
       atendStatusSalvarLaser.className = "param-save-status status-success";
-      const regsHoje = (state.ultimosRegistrosLaserCliente || []).filter(r => isRegistroDeHoje(r, appAlvo));
-      atendStatusSalvarLaser.textContent = regsHoje.length > 0
-        ? `✓ Parâmetros de laser já registrados hoje no prontuário (${regsHoje.length} registro(s)).`
+      atendStatusSalvarLaser.textContent = status.registrosHojeCount > 0
+        ? `✓ Todos os parâmetros de laser já registrados hoje no prontuário (${status.registrosHojeCount} registro(s)).`
         : "✓ Parâmetros de laser já registrados hoje no prontuário.";
     }
+  } else if (status.parcialmenteSalvos) {
+    parametrosJaSalvosNesteAtendimento = false;
+    if (atendStatusSalvarLaser) {
+      atendStatusSalvarLaser.style.display = "block";
+      atendStatusSalvarLaser.className = "param-save-status status-saving";
+      atendStatusSalvarLaser.textContent = `ℹ️ ${status.salvasCount} de ${status.totalAreas} área(s) já gravada(s) hoje. Faltam ${status.pendentesCount} área(s) para registrar.`;
+    }
   } else {
+    parametrosJaSalvosNesteAtendimento = false;
     if (atendStatusSalvarLaser) {
       atendStatusSalvarLaser.style.display = "none";
       atendStatusSalvarLaser.textContent = "";
     }
   }
-  return jaSalvo;
+
+  return status.todosSalvos;
 }
 
 /**
@@ -419,8 +540,36 @@ export function atualizarReferenciasHistoricoNosFormulariosHoje(historico) {
   cards.forEach(card => {
     const sCod = card.getAttribute("data-cod-serv") || "";
     const sNome = card.getAttribute("data-area-nome") || "";
-    const subzonasHist = extrairSubzonasHistorico(sNome, historico, sCod, state.currentPerfilCliente);
+    const sCodAg = card.getAttribute("data-cod-agendamento") || "";
+    const subzonasHist = extrairSubzonasHistorico(sNome, historico, sCod, state.currentPerfilCliente, sCodAg);
     if (!subzonasHist || subzonasHist.length === 0) return;
+
+    // Atualiza o badge visual de "Gravado Hoje" / "Não Feita Hoje" apenas nesta área
+    const titleWrap = card.querySelector(".param-card-title-wrap");
+    if (titleWrap) {
+      const jaGravadaNaoRealizada = subzonasHist.some(s => s.isNaoRealizadaHoje);
+      const areaJaGravadaHoje = subzonasHist.some(s => s.jaSalvoHoje);
+      const badgeExistente = titleWrap.querySelector(".badge-gravado-hoje");
+      if (jaGravadaNaoRealizada) {
+        if (badgeExistente) {
+          badgeExistente.className = "badge-gravado-hoje badge-gravado-nao-feita";
+          badgeExistente.textContent = "✕ Não Feita Hoje";
+          badgeExistente.title = "Área já registrada no prontuário hoje como Não Realizada";
+        } else {
+          titleWrap.insertAdjacentHTML("beforeend", `<span class="badge-gravado-hoje badge-gravado-nao-feita" title="Área já registrada no prontuário hoje como Não Realizada">✕ Não Feita Hoje</span>`);
+        }
+      } else if (areaJaGravadaHoje) {
+        if (badgeExistente) {
+          badgeExistente.className = "badge-gravado-hoje";
+          badgeExistente.textContent = "✓ Gravado Hoje";
+          badgeExistente.title = "Parâmetros desta área já foram gravados hoje no prontuário do Belle";
+        } else {
+          titleWrap.insertAdjacentHTML("beforeend", `<span class="badge-gravado-hoje" title="Parâmetros desta área já foram gravados hoje no prontuário do Belle">✓ Gravado Hoje</span>`);
+        }
+      } else if (badgeExistente) {
+        badgeExistente.remove();
+      }
+    }
 
     const subItems = card.querySelectorAll(".param-subzona-item");
     subItems.forEach((subItem, sIdx) => {
@@ -462,6 +611,7 @@ export function atualizarReferenciasHistoricoNosFormulariosHoje(historico) {
   });
 
   salvarEstadoFormularioEmCache();
+  checarEAtualizarUIParametrosSalvos(state.selectedAppointment);
 }
 
 export function renderizarParametrosLaser(registros) {
@@ -861,7 +1011,7 @@ export function renderizarFormulariosParametrosLaser(listaServicos, historicoReg
     const horaOrigem = agOrigem?.horario || s.agendamentoHorario || "";
 
     // Puxa automaticamente as sub-zonas anteriores da cliente se houver histórico dividido
-    let subzonas = extrairSubzonasHistorico(sNome, historico, sCod, state.currentPerfilCliente);
+    let subzonas = extrairSubzonasHistorico(sNome, historico, sCod, state.currentPerfilCliente, codAgendamentoFinal);
     if (capturado && Array.isArray(capturado.subzonas) && capturado.subzonas.length > 0) {
       subzonas = capturado.subzonas.map((subCap, sIdx) => {
         const histSub = subzonas[sIdx] || subzonas[0] || {};
@@ -964,27 +1114,30 @@ export function renderizarFormulariosParametrosLaser(listaServicos, historicoReg
   });
 
   atendListaFormsLaser.innerHTML = formsHtml;
+  checarEAtualizarUIParametrosSalvos(state.selectedAppointment);
 }
 
 export async function salvarParametrosLaserDireto(parametros) {
   if (!btnSalvarParametrosLaser) return { success: false, error: "Formulário indisponível" };
 
-  // Trava de segurança: impede duplicar gravações no mesmo dia
-  if (verificarSeParametrosForamSalvos()) {
-    console.log("[Atendimento] ℹ️ Parâmetros já constam como gravados hoje no prontuário. Salvamento ignorado para evitar duplicidade.");
+  // Filtra estritamente as áreas que ainda NÃO foram gravadas hoje (evita duplicidade no 1º plano
+  // enquanto permite gravar normalmente as áreas pendentes de um 2º plano da mesma cliente).
+  const parametrosPendentes = filtrarParametrosPendentesHoje(parametros);
+  if (parametrosPendentes.length === 0) {
+    console.log("[Atendimento] ℹ️ Todas as áreas já constam como gravadas hoje no prontuário. Salvamento ignorado para evitar duplicidade.");
     if (btnSalvarParametrosLaser) {
       btnSalvarParametrosLaser.style.display = "none";
     }
     if (atendStatusSalvarLaser) {
       atendStatusSalvarLaser.style.display = "block";
       atendStatusSalvarLaser.className = "param-save-status status-success";
-      atendStatusSalvarLaser.textContent = "✓ Os parâmetros de laser desta consulta já foram gravados hoje no prontuário.";
+      atendStatusSalvarLaser.textContent = "✓ Todos os parâmetros de laser desta consulta já foram gravados hoje no prontuário.";
     }
     return { success: true, jaSalvo: true };
   }
 
-  // Bloqueio clínico: área realizada sem energia definida não vai para o prontuário.
-  const { possuiPendencia, areasSemEnergia } = verificarParametrosObrigatorios(parametros);
+  // Bloqueio clínico: área realizada pendente sem energia definida não vai para o prontuário.
+  const { possuiPendencia, areasSemEnergia } = verificarParametrosObrigatorios(parametrosPendentes);
   if (possuiPendencia) {
     const nomes = areasSemEnergia.map(a => a.nomeArea || a.area).join(", ");
     if (atendStatusSalvarLaser) {
@@ -1017,11 +1170,11 @@ export async function salvarParametrosLaserDireto(parametros) {
     atendStatusSalvarLaser.textContent = "Salvando parâmetros na ficha da cliente...";
   }
 
-  const res = await salvarParametrosLaserEmLoteApi(parametros);
+  const res = await salvarParametrosLaserEmLoteApi(parametrosPendentes);
 
   if (res.success) {
-    const qtdRealizadas = parametros.filter(p => p.isRealizada !== false).length;
-    const qtdNaoRealizadas = parametros.filter(p => p.isRealizada === false).length;
+    const qtdRealizadas = parametrosPendentes.filter(p => p.isRealizada !== false).length;
+    const qtdNaoRealizadas = parametrosPendentes.filter(p => p.isRealizada === false).length;
 
     let msgSucesso = `Sucesso: ${qtdRealizadas} parâmetro(s) registrado(s) com sucesso no prontuário!`;
     if (qtdNaoRealizadas > 0) {
@@ -1179,8 +1332,11 @@ export async function executarFluxoFinalizacaoAtendimento(app) {
 
   // ATENDIMENTO DE LASER:
   // 1. Coleta os formulários preenchidos e identifica áreas realizadas vs não realizadas
-  const parametrosJaSalvos = verificarSeParametrosForamSalvos();
   const parametrosFormularios = coletarParametrosDosFormularios();
+  const parametrosPendentes = filtrarParametrosPendentesHoje(parametrosFormularios, app);
+  const parametrosJaSalvos = parametrosFormularios.length > 0
+    ? parametrosPendentes.length === 0
+    : verificarSeParametrosForamSalvos(app);
   const areasRealizadas = parametrosFormularios.filter(p => p.isRealizada !== false);
   const areasNaoRealizadas = parametrosFormularios.filter(p => p.isRealizada === false);
   const areasParaRemover = areasNaoRealizadas.filter(p => p.removerDoAgendamento !== false);
@@ -1348,18 +1504,18 @@ export async function executarFluxoFinalizacaoAtendimento(app) {
     }
   };
 
-  // CASO A: Parâmetros já foram salvos anteriormente nesta consulta ou hoje
+  // CASO A: Todas as áreas já foram salvas anteriormente hoje
   if (parametrosJaSalvos) {
-    console.log("[Atendimento] ✅ Parâmetros já constam como gravados hoje. Executando apenas a edição para vincular atendente e finalizando...");
+    console.log("[Atendimento] ✅ Todas as áreas já constam como gravadas hoje. Executando apenas a edição para vincular atendente e finalizando...");
     await executarEdicaoEFinalizacao();
     return;
   }
 
-  // CASO B: Parâmetros ainda NÃO foram salvos
-  console.log("[Atendimento] ⚠️ Parâmetros ainda não foram salvos. Validando e salvando parâmetros antes de editar e finalizar...");
+  // CASO B: Existem áreas ainda NÃO salvas hoje (ex.: 2º plano da cliente)
+  console.log(`[Atendimento] ⚠️ ${parametrosPendentes.length} área(s) ainda não salva(s) hoje. Validando e salvando antes de editar e finalizar...`);
 
-  // Trava clínica: área realizada sem energia não pode ser salva nem finalizada
-  const { possuiPendencia, areasSemEnergia } = verificarParametrosObrigatorios(parametrosFormularios);
+  // Trava clínica: área realizada pendente sem energia não pode ser salva nem finalizada
+  const { possuiPendencia, areasSemEnergia } = verificarParametrosObrigatorios(parametrosPendentes);
   if (possuiPendencia) {
     finalizacaoEmAndamento = false;
     const nomes = areasSemEnergia.map(a => a.nomeArea || a.area).join(", ");
@@ -1382,7 +1538,7 @@ export async function executarFluxoFinalizacaoAtendimento(app) {
     return;
   }
 
-  const { possuiSemEvolucao, areasSemEvolucao } = verificarEvolucaoParametros(parametrosFormularios);
+  const { possuiSemEvolucao, areasSemEvolucao } = verificarEvolucaoParametros(parametrosPendentes);
 
   const salvarParametrosEProsseguir = async () => {
     if (btnAtendFinalizar) {
@@ -1390,8 +1546,8 @@ export async function executarFluxoFinalizacaoAtendimento(app) {
       btnAtendFinalizar.textContent = "⏳ Salvando parâmetros...";
     }
 
-    if (parametrosFormularios.length > 0) {
-      const resSalvar = await salvarParametrosLaserDireto(parametrosFormularios);
+    if (parametrosPendentes.length > 0) {
+      const resSalvar = await salvarParametrosLaserDireto(parametrosPendentes);
       if (!resSalvar || !resSalvar.success) {
         finalizacaoEmAndamento = false;
         if (btnAtendFinalizar) {
@@ -1493,6 +1649,7 @@ export async function abrirAtendimento(app, servicosExtras = null, { onAtivarAba
   const consultaAtual = String(idConsultaCacheFormulario || "").trim();
   if (consultaAtual && consultaId && consultaAtual !== consultaId) {
     idConsultaCacheFormulario = consultaId;
+    parametrosJaSalvosNesteAtendimento = false;
     limparCacheFormularioLaser();
   } else {
     idConsultaCacheFormulario = consultaId;
@@ -1975,6 +2132,7 @@ export function alternarCardArea(card, forcarAberto = null) {
   }
 
   salvarEstadoFormularioEmCache();
+  checarEAtualizarUIParametrosSalvos(state.selectedAppointment);
 }
 
 export function inicializarAtendimentoView({ onAtivarAba, onRecarregarAgenda } = {}) {
@@ -2235,28 +2393,29 @@ export function inicializarAtendimentoView({ onAtivarAba, onRecarregarAgenda } =
   });
 
   btnSalvarParametrosLaser?.addEventListener("click", () => {
-    if (verificarSeParametrosForamSalvos()) {
-      alert(
-        "Os parâmetros desta cliente já foram salvos hoje no prontuário do Belle!\n\n" +
-        "Para não gerar registros duplicados no mesmo dia, uma nova gravação não será realizada.\n\n" +
-        "Caso você deseje encerrar a consulta e vincular a atendente, clique em 'Finalizar Atendimento'."
-      );
-      return;
-    }
-
     const parametros = coletarParametrosDosFormularios();
     if (parametros.length === 0) {
       alert("Nenhum formulário de parâmetro preenchido para salvar.");
       return;
     }
 
-    const { possuiSemEvolucao, areasSemEvolucao } = verificarEvolucaoParametros(parametros);
+    const parametrosPendentes = filtrarParametrosPendentesHoje(parametros);
+    if (parametrosPendentes.length === 0) {
+      alert(
+        "Todos os parâmetros desta cliente já foram salvos hoje no prontuário do Belle!\n\n" +
+        "Para não gerar registros duplicados no mesmo dia, uma nova gravação não será realizada.\n\n" +
+        "Caso você deseje encerrar a consulta e vincular a atendente, clique em 'Finalizar Atendimento'."
+      );
+      return;
+    }
+
+    const { possuiSemEvolucao, areasSemEvolucao } = verificarEvolucaoParametros(parametrosPendentes);
     if (possuiSemEvolucao) {
       abrirModalTravaEvolucao(areasSemEvolucao, () => {
-        salvarParametrosLaserDireto(parametros);
+        salvarParametrosLaserDireto(parametrosPendentes);
       });
     } else {
-      salvarParametrosLaserDireto(parametros);
+      salvarParametrosLaserDireto(parametrosPendentes);
     }
   });
 

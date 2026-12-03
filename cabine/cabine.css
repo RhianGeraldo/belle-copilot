@@ -765,6 +765,50 @@ html, body {
   cursor: not-allowed;
 }
 
+.cabine-btn-noshow {
+  width: 100%;
+  background: #FFF1F2;
+  color: #BE123C;
+  border: 1.5px solid #FDA4AF;
+  border-radius: 12px;
+  padding: 11px 18px;
+  font-size: 13.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.cabine-btn-noshow:hover:not(:disabled) {
+  background: #FFE4E6;
+  border-color: #FB7185;
+}
+
+.cabine-btn-noshow:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.cabine-modal-header-danger {
+  background: #FFF1F2;
+  border-bottom-color: #FECDD3;
+  color: #9F1239;
+}
+
+.cabine-btn-danger {
+  background: #E11D48;
+  color: #FFFFFF;
+  border: none;
+  border-radius: 10px;
+  padding: 10px 18px;
+  font-size: 13.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.cabine-btn-danger:hover:not(:disabled) {
+  background: #BE123C;
+}
+
 /* ================= CENÁRIO 2: EM ATENDIMENTO ================= */
 .cabine-active-wrapper {
   flex: 1;

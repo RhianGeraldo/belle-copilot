@@ -162,6 +162,10 @@
             <button type="button" class="cabine-btn-primary-xl" id="cab-btn-iniciar-proxima" disabled>
               ▶ Iniciar Próximo Atendimento
             </button>
+
+            <button type="button" class="cabine-btn-noshow" id="cab-btn-marcar-falhou" style="display: none;">
+              ✕ Cliente Não Veio (Marcar como Falhou)
+            </button>
           </div>
         </div>
 
@@ -310,6 +314,26 @@
       <div class="cabine-modal-footer">
         <button type="button" class="cabine-btn-secondary" id="cab-btn-trava-cancelar">Voltar e Ajustar</button>
         <button type="button" class="cabine-btn-warning" id="cab-btn-trava-confirmar">Confirmar e Finalizar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- 5. MODAL: CONFIRMAR FALTA (CLIENTE NÃO VEIO -> FALHOU)    -->
+  <!-- ========================================================= -->
+  <div id="cab-modal-falhou" class="cabine-modal-overlay" style="display: none;">
+    <div class="cabine-modal-card">
+      <div class="cabine-modal-header cabine-modal-header-danger">
+        <span>🚫</span>
+        <h3>Marcar como Falhou</h3>
+      </div>
+      <div class="cabine-modal-body">
+        <p id="cab-modal-falhou-texto">Confirma que a cliente não compareceu ao atendimento?</p>
+        <p class="cabine-modal-note">O status do agendamento será alterado para <strong>Falhou</strong> diretamente no Belle Software.</p>
+      </div>
+      <div class="cabine-modal-footer">
+        <button type="button" class="cabine-btn-secondary" id="cab-btn-falhou-cancelar">Cancelar</button>
+        <button type="button" class="cabine-btn-danger" id="cab-btn-falhou-confirmar">Confirmar Falhou</button>
       </div>
     </div>
   </div>

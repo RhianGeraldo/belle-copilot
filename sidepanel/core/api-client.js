@@ -769,6 +769,89 @@ export async function salvarEdicaoAgendaApi(token, payloadEdicao, codEstab = "1"
   }
 }
 
+export async function alterarStatusAgendamentoApi(token, app, novoStatus = "Falhou", codEstab = "1") {
+  const authTok = token || state.currentToken || "";
+  const codConsulta = app?.codConsulta || app?.id;
+  if (!authTok || !codConsulta) return { success: false, error: "Token ou código do agendamento ausente" };
+
+  try {
+    const detalhes = await buscarDetalhesAgendaApi(authTok, codConsulta, codEstab);
+    if (!detalhes || typeof detalhes !== "object" || Object.keys(detalhes).length === 0) {
+      return { success: false, error: "Não foi possível carregar os dados do agendamento no Belle. Nenhuma alteração foi feita." };
+    }
+    const det = detalhes;
+
+    // Formata data DD/MM/YYYY para o objeto consulta.agenda
+    const rawDt = String(det.dtAgenda || app?.dataAgenda || state.currentDataAgenda || "").split(",")[0].split(" ")[0].trim();
+    let dtAgdBr = rawDt;
+    if (rawDt.includes("-")) {
+      const [y, m, d] = rawDt.split("-");
+      if (y && m && d) dtAgdBr = `${d}/${m}/${y}`;
+    } else if (!dtAgdBr) {
+      const agora = new Date();
+      dtAgdBr = `${String(agora.getDate()).padStart(2, "0")}/${String(agora.getMonth() + 1).padStart(2, "0")}/${agora.getFullYear()}`;
+    }
+
+    const codOrc = String(det.codOrcamento || det.codOrc || app?.codOrcamento || "");
+    const arrServ = Array.isArray(det.arrServ) && det.arrServ.length > 0
+      ? det.arrServ
+      : (Array.isArray(app?.arrServ) ? app.arrServ : []);
+
+    const consultaPayload = {
+      ...det,
+      codAgenda: Number(codConsulta) || codConsulta,
+      agenda: {
+        hrIni: det.hrIni || app?.horario || "08:00",
+        hrFim: det.hrFim || app?.hrFim || "08:30",
+        sts: det.status || app?.statusFormatado || "Confirmado",
+        dtAgd: dtAgdBr,
+        arrServ,
+        codOrc,
+        codPlan: codOrc,
+        servicos: det.lbServ || app?.lbServ || "",
+        profiss: det.codProfiss || null,
+        linkTeleatend: det.linkTeleatend || "",
+        teleatendimento: Boolean(det.teleatendimento)
+      }
+    };
+
+    const payload = {
+      consulta: consultaPayload,
+      status: novoStatus
+    };
+
+    const url = `https://app.bellesoftware.com.br/api/release/controller/Agenda/v1.0/atualizar_status?estabGeral=1`;
+    console.log(`[AgendaAPI] 🔄 Alterando status #${codConsulta} para "${novoStatus}" (/atualizar_status)...`);
+    const res = await fetch(url, {
+      method: "PUT",
+      headers: {
+        "authorization": authTok,
+        "content-type": "text/plain",
+        "accept": "application/json, text/plain, */*"
+      },
+      body: JSON.stringify(payload)
+    });
+
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (data && (data.vld === false || data.sucesso === false || data.error)) {
+        const msgErro = data.msg || data.mensagem || data.error || "Alteração recusada pelo Belle.";
+        console.warn(`[AgendaAPI] ❌ /atualizar_status recusado pelo Belle:`, data);
+        return { success: false, error: msgErro, data };
+      }
+      console.log(`[AgendaAPI] ✅ Status #${codConsulta} alterado para "${novoStatus}" com sucesso!`, data);
+      return { success: true, data };
+    }
+
+    const txt = await res.text().catch(() => "");
+    console.warn(`[AgendaAPI] ❌ /atualizar_status HTTP ${res.status}:`, txt);
+    return { success: false, error: txt || `HTTP ${res.status}` };
+  } catch (err) {
+    console.warn(`[AgendaAPI] ❌ Erro ao alterar status #${codConsulta}:`, err);
+    return { success: false, error: err.message };
+  }
+}
+
 export async function finalizarAtendimentoApi(token, codConsulta, codEstab = "1") {
   if (!codConsulta) return false;
   const authTok = token || state.currentToken || "";

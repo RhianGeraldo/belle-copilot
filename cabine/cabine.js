@@ -14,6 +14,7 @@ import {
   buscarSaldoVendaPlanoApi,
   salvarParametrosLaserEmLoteApi,
   atualizarServicosAgendamentoApi,
+  alterarStatusAgendamentoApi,
   finalizarAtendimentoApi,
   normalizarNomeAreaParaMatch
 } from '../sidepanel/core/api-client.js';
@@ -73,6 +74,7 @@ const elNextName = document.getElementById("cab-next-name");
 const elNextPlanos = document.getElementById("cab-next-planos");
 const elNextAreas = document.getElementById("cab-next-areas");
 const elBtnIniciarProxima = document.getElementById("cab-btn-iniciar-proxima");
+const elBtnMarcarFalhou = document.getElementById("cab-btn-marcar-falhou");
 
 const elSessionBanner = document.getElementById("cab-session-banner");
 const elAtendNome = document.getElementById("cab-atend-nome");
@@ -103,6 +105,11 @@ const elModalTrava = document.getElementById("cab-modal-trava");
 const elModalTravaLista = document.getElementById("cab-modal-trava-lista");
 const elBtnTravaCancelar = document.getElementById("cab-btn-trava-cancelar");
 const elBtnTravaConfirmar = document.getElementById("cab-btn-trava-confirmar");
+
+const elModalFalhou = document.getElementById("cab-modal-falhou");
+const elModalFalhouTexto = document.getElementById("cab-modal-falhou-texto");
+const elBtnFalhouCancelar = document.getElementById("cab-btn-falhou-cancelar");
+const elBtnFalhouConfirmar = document.getElementById("cab-btn-falhou-confirmar");
 
 const elWaitingFlashBorder = document.getElementById("cab-waiting-flash-border");
 const elWaitingToast = document.getElementById("cab-waiting-toast");
@@ -543,6 +550,7 @@ function renderizarPreviewCabineLivre() {
       elBtnIniciarProxima.disabled = true;
       elBtnIniciarProxima.textContent = "Aguardando próxima cliente...";
     }
+    if (elBtnMarcarFalhou) elBtnMarcarFalhou.style.display = "none";
     return;
   }
 
@@ -577,6 +585,11 @@ function renderizarPreviewCabineLivre() {
   if (elBtnIniciarProxima) {
     elBtnIniciarProxima.disabled = false;
     elBtnIniciarProxima.textContent = `▶ Iniciar Atendimento — ${g.clienteNome.split(" ")[0]}`;
+  }
+  if (elBtnMarcarFalhou) {
+    // Exibe "Cliente Não Veio (Falhou)" apenas quando estiver Confirmado na fila
+    elBtnMarcarFalhou.style.display = g.statusGrupo === "confirmado" ? "block" : "none";
+    elBtnMarcarFalhou.disabled = false;
   }
 }
 
@@ -1789,8 +1802,63 @@ elBtnDismissWaiting?.addEventListener("click", () => silenciarAlertaAguardando()
 elBtnRefresh?.addEventListener("click", () => carregarAgendaCabine());
 elBtnRefreshHist?.addEventListener("click", () => carregarAgendaCabine());
 
+let grupoParaMarcarFalhou = null;
+
 elBtnIniciarProxima?.addEventListener("click", () => {
   if (grupoSelecionadoPreview) iniciarAtendimentoGrupo(grupoSelecionadoPreview);
+});
+
+elBtnMarcarFalhou?.addEventListener("click", () => {
+  if (!grupoSelecionadoPreview || grupoSelecionadoPreview.statusGrupo !== "confirmado") return;
+  grupoParaMarcarFalhou = grupoSelecionadoPreview;
+  const qtdPlanos = grupoParaMarcarFalhou.agendamentos.length;
+  if (elModalFalhouTexto) {
+    elModalFalhouTexto.innerHTML = qtdPlanos > 1
+      ? `Confirma que <strong>${grupoParaMarcarFalhou.clienteNome}</strong> não compareceu?<br><br>Os <strong>${qtdPlanos} planos agendados</strong> dela serão marcados como <strong>Falhou</strong>.`
+      : `Confirma que <strong>${grupoParaMarcarFalhou.clienteNome}</strong> não compareceu ao atendimento das <strong>${grupoParaMarcarFalhou.horaIni}</strong>?`;
+  }
+  if (elModalFalhou) elModalFalhou.style.display = "flex";
+});
+
+elBtnFalhouCancelar?.addEventListener("click", () => {
+  grupoParaMarcarFalhou = null;
+  if (elModalFalhou) elModalFalhou.style.display = "none";
+});
+
+elBtnFalhouConfirmar?.addEventListener("click", async () => {
+  const grupo = grupoParaMarcarFalhou;
+  if (!grupo) return;
+
+  if (elBtnFalhouConfirmar) {
+    elBtnFalhouConfirmar.disabled = true;
+    elBtnFalhouConfirmar.textContent = "⏳ Atualizando no Belle...";
+  }
+
+  let falhas = 0;
+  for (const ag of grupo.agendamentos) {
+    const res = await alterarStatusAgendamentoApi(state.currentToken, ag, "Falhou", state.currentCodEstab);
+    if (res?.success) {
+      ag.status = "falta";
+      ag.statusFormatado = "Falhou";
+    } else {
+      falhas++;
+    }
+  }
+
+  if (elBtnFalhouConfirmar) {
+    elBtnFalhouConfirmar.disabled = false;
+    elBtnFalhouConfirmar.textContent = "Confirmar Falhou";
+  }
+  if (elModalFalhou) elModalFalhou.style.display = "none";
+  grupoParaMarcarFalhou = null;
+
+  if (falhas > 0) {
+    alert("Não foi possível alterar todos os agendamentos para 'Falhou' no Belle. Verifique a conexão e tente novamente.");
+  }
+
+  renderizarFila();
+  renderizarHistoricoDia();
+  carregarAgendaCabine();
 });
 
 elBtnVoltarFila?.addEventListener("click", () => voltarParaFila());

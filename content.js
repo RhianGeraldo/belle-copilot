@@ -685,7 +685,7 @@ if (window.top === window) {
 
       const iframe = document.createElement("iframe");
       iframe.src = `${chrome.runtime.getURL("cabine/cabine.html")}?v=${Date.now()}`;
-      iframe.allow = "camera; microphone";
+      iframe.allow = "camera; microphone; autoplay";
       Object.assign(iframe.style, {
         width: "100%",
         height: "100%",
@@ -713,7 +713,50 @@ if (window.top === window) {
     }
   }
 
-  // Escuta comandos vindos do iframe da Cabine (minimizar / atualizar timer na pílula)
+  let parentAudioCtx = null;
+  function garantirParentAudioCtx() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!parentAudioCtx) parentAudioCtx = new AC();
+      if (parentAudioCtx.state === "suspended") parentAudioCtx.resume().catch(() => {});
+      return parentAudioCtx;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function tocarSomAlertaNoParent() {
+    try {
+      const ctx = garantirParentAudioCtx();
+      if (!ctx) return;
+      if (ctx.state === "suspended") await ctx.resume();
+      const now = ctx.currentTime;
+      const notas = [
+        { f: 880, t: 0, d: 0.22 },
+        { f: 1174.66, t: 0.22, d: 0.34 },
+        { f: 880, t: 0.62, d: 0.22 },
+        { f: 1174.66, t: 0.84, d: 0.42 }
+      ];
+      notas.forEach(n => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = "triangle";
+        o.connect(g);
+        g.connect(ctx.destination);
+        o.frequency.setValueAtTime(n.f, now + n.t);
+        g.gain.setValueAtTime(0.45, now + n.t);
+        g.gain.exponentialRampToValueAtTime(0.001, now + n.t + n.d);
+        o.start(now + n.t);
+        o.stop(now + n.t + n.d);
+      });
+    } catch (e) {}
+  }
+
+  // Desbloqueia o áudio na página principal no primeiro clique (ex.: botão Modo Cabine)
+  document.addEventListener("pointerdown", () => garantirParentAudioCtx(), { once: true });
+
+  // Escuta comandos vindos do iframe da Cabine (minimizar / atualizar timer na pílula / som)
   window.addEventListener("message", (event) => {
     const data = event?.data;
     if (!data || typeof data !== "object") return;
@@ -734,6 +777,8 @@ if (window.top === window) {
         aguardandoNome: data.nome || ""
       };
       atualizarTextoFabCabine();
+    } else if (data.type === "BELLE_CABINE_PLAY_ALERT_SOUND") {
+      tocarSomAlertaNoParent();
     }
   });
 

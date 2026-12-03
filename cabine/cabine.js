@@ -198,18 +198,29 @@ function obterAudioCtx() {
 // Desbloqueia o áudio do navegador no primeiro clique da aplicadora na tela da Cabine
 document.addEventListener("pointerdown", () => { obterAudioCtx(); }, { once: true });
 
-function playChime(tipo = "start") {
+async function playChime(tipo = "start") {
   try {
     const ctx = obterAudioCtx();
-    if (!ctx) return;
+    if (!ctx) return false;
+    if (ctx.state === "suspended") {
+      try { await ctx.resume(); } catch (e) {}
+    }
+    if (ctx.state !== "running") {
+      if (tipo === "waiting") {
+        // Fallback: pede para a página principal (já desbloqueada pelo clique) tocar o alerta
+        try { window.parent.postMessage({ type: "BELLE_CABINE_PLAY_ALERT_SOUND" }, "*"); } catch (e) {}
+      }
+      return false;
+    }
+
     const now = ctx.currentTime;
     if (tipo === "waiting") {
       // Toque duplo bem claro e audível (ding-dong x2) para chegada de cliente
       const notas = [
-        { f: 880, t: 0, d: 0.18 },
-        { f: 1174.66, t: 0.18, d: 0.28 },
-        { f: 880, t: 0.55, d: 0.18 },
-        { f: 1174.66, t: 0.73, d: 0.35 }
+        { f: 880, t: 0, d: 0.22 },
+        { f: 1174.66, t: 0.22, d: 0.34 },
+        { f: 880, t: 0.62, d: 0.22 },
+        { f: 1174.66, t: 0.84, d: 0.42 }
       ];
       notas.forEach(n => {
         const o = ctx.createOscillator();
@@ -218,12 +229,12 @@ function playChime(tipo = "start") {
         o.connect(g);
         g.connect(ctx.destination);
         o.frequency.setValueAtTime(n.f, now + n.t);
-        g.gain.setValueAtTime(0.18, now + n.t);
+        g.gain.setValueAtTime(0.45, now + n.t);
         g.gain.exponentialRampToValueAtTime(0.001, now + n.t + n.d);
         o.start(now + n.t);
         o.stop(now + n.t + n.d);
       });
-      return;
+      return true;
     }
 
     const osc = ctx.createOscillator();
@@ -235,19 +246,25 @@ function playChime(tipo = "start") {
       osc.frequency.setValueAtTime(523.25, now);
       osc.frequency.setValueAtTime(659.25, now + 0.12);
       osc.frequency.setValueAtTime(783.99, now + 0.24);
-      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.setValueAtTime(0.14, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
       osc.start(now);
       osc.stop(now + 0.45);
     } else {
       osc.frequency.setValueAtTime(587.33, now);
       osc.frequency.setValueAtTime(880, now + 0.1);
-      gain.gain.setValueAtTime(0.07, now);
+      gain.gain.setValueAtTime(0.12, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
       osc.start(now);
       osc.stop(now + 0.3);
     }
-  } catch (e) {}
+    return true;
+  } catch (e) {
+    if (tipo === "waiting") {
+      try { window.parent.postMessage({ type: "BELLE_CABINE_PLAY_ALERT_SOUND" }, "*"); } catch (_) {}
+    }
+    return false;
+  }
 }
 
 function iniciarRelogio() {
@@ -261,10 +278,22 @@ function iniciarRelogio() {
   setInterval(atualizar, 1000);
 }
 
+let waitingSoundInterval = null;
+
 function dispararAlertaNovoAguardando(novosGrupos) {
   if (!Array.isArray(novosGrupos) || novosGrupos.length === 0) return;
   alertaAguardandoAtivo = true;
   playChime("waiting");
+
+  if (waitingSoundInterval) clearInterval(waitingSoundInterval);
+  waitingSoundInterval = setInterval(() => {
+    if (alertaAguardandoAtivo) {
+      playChime("waiting");
+    } else {
+      clearInterval(waitingSoundInterval);
+      waitingSoundInterval = null;
+    }
+  }, 6000);
 
   const nomes = novosGrupos.map(g => g.clienteNome).join(", ");
   if (elWaitingToastName) {
@@ -285,6 +314,10 @@ function dispararAlertaNovoAguardando(novosGrupos) {
 }
 
 function silenciarAlertaAguardando() {
+  if (waitingSoundInterval) {
+    clearInterval(waitingSoundInterval);
+    waitingSoundInterval = null;
+  }
   if (!alertaAguardandoAtivo) return;
   alertaAguardandoAtivo = false;
   if (elWaitingFlashBorder) elWaitingFlashBorder.style.display = "none";

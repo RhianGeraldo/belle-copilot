@@ -590,3 +590,172 @@ document.addEventListener("click", (evt) => {
     }
   } catch (e) {}
 }, true);
+
+// ============================================================================
+// OVERLAY TELA CHEIA: MODO CABINE PARA APLICADORAS (POR CIMA DO BELLE)
+// ============================================================================
+if (window.top === window) {
+  const CABINE_OVERLAY_ID = "belle-copilot-cabine-overlay";
+  const CABINE_FAB_ID = "belle-copilot-cabine-fab";
+
+  let cabineOverlayEl = null;
+  let cabineFabEl = null;
+  let cabineStatusAtual = { emAtendimento: false, clienteNome: "", timerTexto: "", aguardandoAlerta: false, aguardandoNome: "" };
+
+  function atualizarTextoFabCabine() {
+    if (!cabineFabEl) return;
+    if (cabineStatusAtual.aguardandoAlerta) {
+      const primeiroNome = (cabineStatusAtual.aguardandoNome || "Cliente").split(" ")[0];
+      cabineFabEl.innerHTML = `<span style="font-size:15px;">🔔</span><span>Aguardando: ${primeiroNome}</span>`;
+      cabineFabEl.style.background = "#FFB800";
+      cabineFabEl.style.color = "#0f172a";
+      cabineFabEl.style.borderColor = "#D97706";
+      cabineFabEl.style.boxShadow = "0 0 0 6px rgba(255, 184, 0, 0.45), 0 8px 22px rgba(15, 23, 42, 0.3)";
+    } else if (cabineStatusAtual.emAtendimento) {
+      const primeiroNome = (cabineStatusAtual.clienteNome || "Cliente").split(" ")[0];
+      const tempo = cabineStatusAtual.timerTexto ? ` • ${cabineStatusAtual.timerTexto}` : "";
+      cabineFabEl.innerHTML = `<span style="font-size:15px;">⚡</span><span>Voltar à Cabine (${primeiroNome}${tempo})</span>`;
+      cabineFabEl.style.background = "#FFB800";
+      cabineFabEl.style.color = "#0f172a";
+      cabineFabEl.style.borderColor = "#D97706";
+      cabineFabEl.style.boxShadow = "0 8px 22px rgba(15, 23, 42, 0.28)";
+    } else {
+      cabineFabEl.innerHTML = `<span style="font-size:15px;">🖥️</span><span>Modo Cabine</span>`;
+      cabineFabEl.style.background = "#0f172a";
+      cabineFabEl.style.color = "#FFB800";
+      cabineFabEl.style.borderColor = "#334155";
+      cabineFabEl.style.boxShadow = "0 8px 22px rgba(15, 23, 42, 0.28)";
+    }
+  }
+
+  function garantirFabCabine() {
+    if (cabineFabEl && document.body?.contains(cabineFabEl)) return cabineFabEl;
+    if (!document.body) return null;
+
+    const btn = document.createElement("button");
+    btn.id = CABINE_FAB_ID;
+    btn.type = "button";
+    btn.title = "Abrir Modo Cabine (Tela Cheia para Aplicadoras)";
+    Object.assign(btn.style, {
+      position: "fixed",
+      right: "20px",
+      bottom: "20px",
+      zIndex: "2147483630",
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "8px",
+      padding: "10px 16px",
+      borderRadius: "999px",
+      border: "1.5px solid #334155",
+      background: "#0f172a",
+      color: "#FFB800",
+      fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+      fontSize: "13px",
+      fontWeight: "800",
+      cursor: "pointer",
+      boxShadow: "0 8px 22px rgba(15, 23, 42, 0.28)",
+      transition: "transform 0.15s ease, box-shadow 0.15s ease"
+    });
+
+    btn.addEventListener("mouseenter", () => { btn.style.transform = "translateY(-2px)"; });
+    btn.addEventListener("mouseleave", () => { btn.style.transform = "translateY(0)"; });
+    btn.addEventListener("click", () => abrirModoCabineOverlay());
+
+    document.body.appendChild(btn);
+    cabineFabEl = btn;
+    atualizarTextoFabCabine();
+    return btn;
+  }
+
+  function abrirModoCabineOverlay() {
+    if (!document.body) return;
+    if (!cabineOverlayEl || !document.body.contains(cabineOverlayEl)) {
+      const overlay = document.createElement("div");
+      overlay.id = CABINE_OVERLAY_ID;
+      Object.assign(overlay.style, {
+        position: "fixed",
+        inset: "0",
+        width: "100vw",
+        height: "100vh",
+        zIndex: "2147483645",
+        background: "#FBFBFA",
+        display: "flex",
+        flexDirection: "column"
+      });
+
+      const iframe = document.createElement("iframe");
+      iframe.src = `${chrome.runtime.getURL("cabine/cabine.html")}?v=${Date.now()}`;
+      iframe.allow = "camera; microphone";
+      Object.assign(iframe.style, {
+        width: "100%",
+        height: "100%",
+        border: "none",
+        display: "block"
+      });
+
+      overlay.appendChild(iframe);
+      document.body.appendChild(overlay);
+      cabineOverlayEl = overlay;
+    }
+
+    cabineOverlayEl.style.display = "flex";
+    if (cabineFabEl) cabineFabEl.style.display = "none";
+  }
+
+  function minimizarModoCabineOverlay() {
+    if (cabineOverlayEl) {
+      cabineOverlayEl.style.display = "none";
+    }
+    const fab = garantirFabCabine();
+    if (fab) {
+      fab.style.display = "inline-flex";
+      atualizarTextoFabCabine();
+    }
+  }
+
+  // Escuta comandos vindos do iframe da Cabine (minimizar / atualizar timer na pílula)
+  window.addEventListener("message", (event) => {
+    const data = event?.data;
+    if (!data || typeof data !== "object") return;
+    if (data.type === "BELLE_CABINE_MINIMIZE") {
+      minimizarModoCabineOverlay();
+    } else if (data.type === "BELLE_CABINE_STATUS") {
+      cabineStatusAtual = {
+        ...cabineStatusAtual,
+        emAtendimento: Boolean(data.emAtendimento),
+        clienteNome: data.clienteNome || "",
+        timerTexto: data.timerTexto || ""
+      };
+      atualizarTextoFabCabine();
+    } else if (data.type === "BELLE_CABINE_WAITING_ALERT") {
+      cabineStatusAtual = {
+        ...cabineStatusAtual,
+        aguardandoAlerta: Boolean(data.ativo),
+        aguardandoNome: data.nome || ""
+      };
+      atualizarTextoFabCabine();
+    }
+  });
+
+  // Escuta comando vindo do Side Panel ou Background para abrir o Modo Cabine
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (msg && msg.action === "OPEN_CABINE_OVERLAY") {
+      abrirModoCabineOverlay();
+      sendResponse?.({ ok: true });
+      return true;
+    }
+    if (msg && msg.action === "MINIMIZE_CABINE_OVERLAY") {
+      minimizarModoCabineOverlay();
+      sendResponse?.({ ok: true });
+      return true;
+    }
+    return false;
+  });
+
+  // Injeta a pílula discreta assim que o DOM do Belle estiver pronto
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => garantirFabCabine(), { once: true });
+  } else {
+    garantirFabCabine();
+  }
+}

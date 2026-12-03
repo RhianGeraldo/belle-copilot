@@ -428,6 +428,21 @@ document.addEventListener("DOMContentLoaded", () => {
     sincronizarSessao();
   });
 
+  const btnOpenCabine = document.getElementById("btn-open-cabine");
+  btnOpenCabine?.addEventListener("click", async () => {
+    try {
+      const abaBelle = await obterAbaBelle();
+      if (!abaBelle?.id) {
+        alert("Abra uma aba do Belle Software para ativar o Modo Cabine.");
+        return;
+      }
+      await chrome.tabs.sendMessage(abaBelle.id, { action: "OPEN_CABINE_OVERLAY" });
+    } catch (err) {
+      console.warn("[BelleCopilot] Não foi possível abrir Modo Cabine na aba do Belle:", err);
+      alert("Recarregue a página do Belle (F5) para ativar o Modo Cabine.");
+    }
+  });
+
   // Inicializa Views
   inicializarAgendaView((app) => {
     abrirAtendimento(app, null, {

@@ -51,5 +51,16 @@
       "run_at": "document_start",
       "all_frames": true
     }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "cabine/*",
+        "sidepanel/*",
+        "icons/*",
+        "logo.png"
+      ],
+      "matches": ["https://app.bellesoftware.com.br/*"]
+    }
   ]
 }

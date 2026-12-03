@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Belle Copilot | Modo Cabine</title>
+  <link rel="icon" type="image/png" href="../icons/icon-32.png">
+  <link rel="stylesheet" href="cabine.css">
+</head>
+<body>
+  <!-- ALERTA VISUAL PISCANTE: NOVA CLIENTE AGUARDANDO -->
+  <div id="cab-waiting-flash-border" class="cabine-waiting-flash-border" style="display: none;"></div>
+  <div id="cab-waiting-toast" class="cabine-waiting-toast" style="display: none;">
+    <div class="cabine-waiting-toast-left">
+      <span class="cabine-waiting-bell">🔔</span>
+      <div>
+        <div class="cabine-waiting-toast-title">NOVA CLIENTE AGUARDANDO NA RECEPÇÃO!</div>
+        <div class="cabine-waiting-toast-sub" id="cab-waiting-toast-name">Cliente pronta para atendimento</div>
+      </div>
+    </div>
+    <button type="button" class="cabine-waiting-toast-btn" id="cab-btn-dismiss-waiting">
+      ✓ Ok, ciente
+    </button>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- 1. HEADER FIXO (64px) — IDENTIDADE + SALA + ABAS + RELÓGIO -->
+  <!-- ========================================================= -->
+  <header class="cabine-header">
+    <div class="cabine-header-left">
+      <div class="cabine-logo-wrap">
+        <img id="cab-logo-img" src="../logo.png" alt="Logo" class="cabine-logo-img">
+      </div>
+      <div class="cabine-unit-meta">
+        <div class="cabine-unit-row">
+          <span class="cabine-unit-name" id="cab-unidade-nome">Carregando unidade...</span>
+          <span class="cabine-dot">•</span>
+          <select id="cab-select-sala" class="cabine-sala-select" title="Filtrar fila por sala/cabine">
+            <option value="todas">Todas as Cabines</option>
+          </select>
+        </div>
+        <div class="cabine-user-sub" id="cab-usuario-nome">👤 Conectando ao Belle...</div>
+      </div>
+    </div>
+
+    <div class="cabine-header-right">
+      <nav class="cabine-nav-tabs">
+        <button type="button" class="cabine-tab-btn active" id="cab-tab-live" data-tab="live">
+          ⚡ Painel da Cabine
+        </button>
+        <button type="button" class="cabine-tab-btn" id="cab-tab-history" data-tab="history">
+          📋 Atendidos Hoje <span class="cabine-tab-badge" id="cab-badge-atendidos">0</span>
+        </button>
+      </nav>
+
+      <div class="cabine-clock" id="cab-clock">00:00:00</div>
+
+      <button type="button" class="cabine-btn-minimize" id="cab-btn-voltar-belle" title="Minimizar Modo Cabine para mexer no Belle (mantém o atendimento aberto)">
+        <span>↙️ Mexer no Belle</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ========================================================= -->
+  <!-- 2. ABA 1: PAINEL DA CABINE (LIVE)                         -->
+  <!-- ========================================================= -->
+  <main class="cabine-main" id="cab-view-live">
+    <div class="cabine-split-grid" id="cab-split-grid">
+
+      <!-- ===================================================== -->
+      <!-- COLUNA ESQUERDA:                                      -->
+      <!--   • Cabine Livre: FILA DO DIA (Aguardando/Confirmado) -->
+      <!--   • Em Atendimento: PARÂMETROS DA ÚLTIMA SESSÃO       -->
+      <!-- ===================================================== -->
+      <aside class="cabine-left-col">
+
+        <!-- MODO A: FILA DO DIA (quando não há atendimento ativo) -->
+        <section class="cabine-panel-card cabine-panel-full" id="cab-left-fila">
+          <div class="cabine-panel-header">
+            <div class="cabine-panel-title-wrap">
+              <span class="cabine-panel-icon">🕒</span>
+              <h2>Fila do Dia</h2>
+            </div>
+            <div class="cabine-fila-pills">
+              <span class="pill-aguardando" id="cab-count-aguardando">0 aguard.</span>
+              <span class="pill-confirmado" id="cab-count-confirmado">0 conf.</span>
+            </div>
+          </div>
+
+          <div class="cabine-panel-toolbar">
+            <div class="cabine-date-nav" title="Selecionar data da fila">
+              <button type="button" class="cabine-date-btn" id="cab-btn-prev-day" title="Dia anterior">◀</button>
+              <button type="button" class="cabine-date-display-btn" id="cab-btn-date-picker" title="Clique para escolher outra data">
+                <span>📅</span>
+                <span id="cab-data-label">--/--/----</span>
+              </button>
+              <input type="date" class="cabine-date-input-hidden" id="cab-date-input" tabindex="-1" aria-hidden="true">
+              <button type="button" class="cabine-date-btn cabine-date-today" id="cab-btn-today" title="Voltar para hoje">Hoje</button>
+              <button type="button" class="cabine-date-btn" id="cab-btn-next-day" title="Próximo dia">▶</button>
+            </div>
+            <button type="button" class="cabine-btn-refresh" id="cab-btn-refresh" title="Atualizar fila do Belle">
+              🔄
+            </button>
+          </div>
+
+          <div class="cabine-scroll-body" id="cab-fila-lista">
+            <div class="cabine-empty-state">
+              <div class="cabine-spinner"></div>
+              <p>Carregando fila de atendimentos...</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- MODO B: PARÂMETROS DA ÚLTIMA SESSÃO (quando em atendimento) -->
+        <section class="cabine-panel-card cabine-panel-full" id="cab-left-historico" style="display: none;">
+          <div class="cabine-panel-header">
+            <div class="cabine-panel-title-wrap">
+              <span class="cabine-panel-icon icon-amber">⚡</span>
+              <h2>Parâmetros Anteriores</h2>
+            </div>
+            <span class="cabine-badge-date" id="cab-hist-data-badge">Buscando...</span>
+          </div>
+
+          <div class="cabine-scroll-body" id="cab-hist-lista">
+            <div class="cabine-empty-state">
+              <div class="cabine-spinner"></div>
+              <p>Consultando histórico no prontuário...</p>
+            </div>
+          </div>
+        </section>
+
+      </aside>
+
+      <!-- ===================================================== -->
+      <!-- COLUNA DIREITA:                                       -->
+      <!--   • Cabine Livre: PRÓXIMA CLIENTE & INICIAR           -->
+      <!--   • Em Atendimento: SEMÁFORO + ÁREAS + PARÂMETROS     -->
+      <!-- ===================================================== -->
+      <section class="cabine-right-col">
+
+        <!-- CENÁRIO 1: CABINE LIVRE & PRONTA -->
+        <div class="cabine-idle-wrapper" id="cab-right-idle">
+          <div class="cabine-idle-card">
+            <div class="cabine-idle-badge">✨ CABINE PRONTA PARA ATENDIMENTO</div>
+            <h1 class="cabine-idle-title" id="cab-idle-title">Cabine Livre & Pronta</h1>
+            <p class="cabine-idle-subtitle" id="cab-idle-subtitle">
+              Selecione uma cliente na fila ao lado ou inicie diretamente a próxima da fila.
+            </p>
+
+            <!-- Preview da Próxima Cliente Selecionada -->
+            <div class="cabine-next-preview" id="cab-next-preview" style="display: none;">
+              <div class="cabine-next-header">
+                <span class="cabine-next-status" id="cab-next-status">Aguardando</span>
+                <span class="cabine-next-time" id="cab-next-time">⏰ 00:00</span>
+                <span class="cabine-next-multi" id="cab-next-multi" style="display: none;">2 Pacotes</span>
+              </div>
+              <div class="cabine-next-name" id="cab-next-name">Nome da Cliente</div>
+              <div class="cabine-next-planos" id="cab-next-planos"></div>
+              <div class="cabine-next-areas" id="cab-next-areas"></div>
+            </div>
+
+            <button type="button" class="cabine-btn-primary-xl" id="cab-btn-iniciar-proxima" disabled>
+              ▶ Iniciar Próximo Atendimento
+            </button>
+          </div>
+        </div>
+
+        <!-- CENÁRIO 2: CLIENTE EM ATENDIMENTO -->
+        <div class="cabine-active-wrapper" id="cab-right-active" style="display: none;">
+
+          <!-- A) BANNER SUPERIOR COM SEMÁFORO DE TEMPO -->
+          <div class="cabine-session-banner semaforo-verde" id="cab-session-banner">
+            <div class="cabine-session-client">
+              <div class="cabine-session-top-line">
+                <h1 class="cabine-session-name" id="cab-atend-nome">Nome da Cliente</h1>
+                <span class="cabine-badge-pacotes" id="cab-atend-multi-badge" style="display: none;">2 Pacotes Unificados</span>
+                <span class="cabine-badge-status" id="cab-atend-status-badge">Em Atendimento</span>
+              </div>
+              <div class="cabine-session-subline" id="cab-atend-subline">
+                ⏰ 00:00 - 00:00 • Meta: ~15 min
+              </div>
+              <div class="cabine-session-planos" id="cab-atend-planos"></div>
+            </div>
+
+            <div class="cabine-timer-box" id="cab-timer-box">
+              <span class="cabine-timer-label">TEMPO EM CABINE</span>
+              <div class="cabine-timer-value-row">
+                <span class="cabine-timer-value" id="cab-timer-value">00:00</span>
+                <span class="cabine-timer-alert" id="cab-timer-alert" style="display: none;">+0m atraso</span>
+              </div>
+              <span class="cabine-timer-meta" id="cab-timer-meta">Meta: 15 min</span>
+            </div>
+          </div>
+
+          <!-- B) CORPO COM SCROLL INTERNO: SALDOS + PARÂMETROS DE HOJE -->
+          <div class="cabine-active-scroll" id="cab-active-scroll">
+            <!-- Resumo de Saldos / Áreas de Hoje -->
+            <div class="cabine-section-card">
+              <div class="cabine-section-head">
+                <div class="cabine-section-title">
+                  <span>✨</span>
+                  <h3>Áreas / Procedimentos de Hoje</h3>
+                </div>
+                <span class="cabine-count-pill" id="cab-atend-qtd-servicos">0 áreas</span>
+              </div>
+              <div class="cabine-saldos-grid" id="cab-atend-saldos">
+                <div class="cabine-muted-text">Carregando saldos...</div>
+              </div>
+            </div>
+
+            <!-- Parâmetros de Hoje -->
+            <div class="cabine-section-card cabine-section-params">
+              <div class="cabine-section-head">
+                <div class="cabine-section-title">
+                  <span>📝</span>
+                  <h3 style="color: #6b21a8;">Parâmetros de Hoje</h3>
+                </div>
+                <span class="cabine-count-pill pill-purple" id="cab-atend-qtd-params">0 áreas</span>
+              </div>
+
+              <div id="cab-atend-status-salvar" class="cabine-save-banner" style="display: none;"></div>
+
+              <div class="cabine-forms-list" id="cab-atend-forms">
+                <!-- Injetado dinamicamente -->
+              </div>
+            </div>
+          </div>
+
+          <!-- C) RODAPÉ FIXO DE AÇÕES -->
+          <footer class="cabine-active-footer">
+            <button type="button" class="cabine-btn-secondary" id="cab-btn-voltar-fila">
+              ◀ Voltar à Fila
+            </button>
+            <div class="cabine-footer-right">
+              <button type="button" class="cabine-btn-finish" id="cab-btn-finalizar">
+                ✅ Finalizar Atendimento & Liberar Cabine
+              </button>
+            </div>
+          </footer>
+
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ========================================================= -->
+  <!-- 3. ABA 2: ATENDIDOS HOJE (HISTÓRICO DO DIA)               -->
+  <!-- ========================================================= -->
+  <main class="cabine-main cabine-history-view" id="cab-view-history" style="display: none;">
+    <div class="cabine-kpi-grid">
+      <div class="cabine-kpi-card">
+        <span class="kpi-label">Atendidos Hoje</span>
+        <strong class="kpi-value kpi-green" id="cab-kpi-finalizados">0</strong>
+      </div>
+      <div class="cabine-kpi-card">
+        <span class="kpi-label">Aguardando Agora</span>
+        <strong class="kpi-value kpi-amber" id="cab-kpi-aguardando">0</strong>
+      </div>
+      <div class="cabine-kpi-card">
+        <span class="kpi-label">Confirmados</span>
+        <strong class="kpi-value kpi-blue" id="cab-kpi-confirmados">0</strong>
+      </div>
+      <div class="cabine-kpi-card">
+        <span class="kpi-label">Faltas / Cancelados</span>
+        <strong class="kpi-value kpi-red" id="cab-kpi-faltas">0</strong>
+      </div>
+    </div>
+
+    <div class="cabine-panel-card cabine-history-table-card">
+      <div class="cabine-panel-header">
+        <div class="cabine-panel-title-wrap">
+          <span class="cabine-panel-icon">📋</span>
+          <h2>Atendimentos Finalizados Hoje</h2>
+        </div>
+        <button type="button" class="cabine-btn-refresh" id="cab-btn-refresh-hist">🔄 Atualizar</button>
+      </div>
+      <div class="cabine-scroll-body">
+        <table class="cabine-table">
+          <thead>
+            <tr>
+              <th>Horário</th>
+              <th>Cliente</th>
+              <th>Plano / Áreas</th>
+              <th>Sala</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="cab-hist-tbody">
+            <tr><td colspan="5" class="cabine-table-empty">Nenhum atendimento finalizado hoje ainda.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <!-- ========================================================= -->
+  <!-- 4. MODAL: TRAVA DE EVOLUÇÃO DE PARÂMETROS                 -->
+  <!-- ========================================================= -->
+  <div id="cab-modal-trava" class="cabine-modal-overlay" style="display: none;">
+    <div class="cabine-modal-card">
+      <div class="cabine-modal-header">
+        <span>⚠️</span>
+        <h3>Atenção: Parâmetros Sem Evolução</h3>
+      </div>
+      <div class="cabine-modal-body">
+        <p>As seguintes áreas estão com a <strong>mesma energia ou menor</strong> que a última sessão:</p>
+        <ul id="cab-modal-trava-lista" class="cabine-trava-list"></ul>
+        <p class="cabine-modal-note">Confirme se realmente deseja manter a mesma energia (ex.: sensibilidade da pele ou intercorrência) ou volte para evoluir.</p>
+      </div>
+      <div class="cabine-modal-footer">
+        <button type="button" class="cabine-btn-secondary" id="cab-btn-trava-cancelar">Voltar e Ajustar</button>
+        <button type="button" class="cabine-btn-warning" id="cab-btn-trava-confirmar">Confirmar e Finalizar</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="cabine.js"></script>
+</body>
+</html>

@@ -864,6 +864,7 @@ export async function atualizarServicosAgendamentoApi(token, app, servicosOuOpco
   let areasParaRemover = [];
   let areasRealizadas = [];
   let servicosManter = null;
+  let observacaoExtra = "";
 
   if (Array.isArray(servicosOuOpcoes)) {
     servicosManter = servicosOuOpcoes;
@@ -871,6 +872,7 @@ export async function atualizarServicosAgendamentoApi(token, app, servicosOuOpco
     areasParaRemover = Array.isArray(servicosOuOpcoes.areasParaRemover) ? servicosOuOpcoes.areasParaRemover : [];
     areasRealizadas = Array.isArray(servicosOuOpcoes.areasRealizadas) ? servicosOuOpcoes.areasRealizadas : [];
     servicosManter = Array.isArray(servicosOuOpcoes.servicosManter) ? servicosOuOpcoes.servicosManter : null;
+    observacaoExtra = String(servicosOuOpcoes.observacaoExtra || "").trim();
   }
 
   try {
@@ -972,6 +974,18 @@ export async function atualizarServicosAgendamentoApi(token, app, servicosOuOpco
 
     if (servicosFinais.length > 0) {
       payloadEdicao.lbServ = servicosFinais.map(s => s.nome || s.servico || s.label || "Serviço").join("<br>");
+    }
+
+    // 5b. Anexa observação operacional (ex.: tempo total de cabine e planos unificados) preservando a obs existente
+    if (observacaoExtra) {
+      const obsAtual = String(detalhes.obs || detalhes.observacao || "").trim();
+      const novaObs = obsAtual
+        ? (obsAtual.includes(observacaoExtra) ? obsAtual : `${obsAtual}\n${observacaoExtra}`)
+        : observacaoExtra;
+      payloadEdicao.obs = novaObs;
+      if (detalhes.observacao !== undefined) {
+        payloadEdicao.observacao = novaObs;
+      }
     }
 
     // 6. Vincula estritamente a profissional/aplicadora responsável (Passo 12 do Belle)

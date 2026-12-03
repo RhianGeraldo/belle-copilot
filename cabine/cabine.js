@@ -25,6 +25,12 @@ import {
   verificarParametrosObrigatorios,
   verificarEvolucaoParametros
 } from '../sidepanel/engines/laser-safety.js';
+import {
+  iniciarGravacaoCabine,
+  capturarBlobGravacaoAtual,
+  enviarBlobGravacaoParaDrive,
+  cancelarGravacaoCabine
+} from './audio-recorder.js';
 
 // ================= ELEMENTOS DO DOM =================
 const elUnidadeNome = document.getElementById("cab-unidade-nome");
@@ -601,6 +607,7 @@ async function iniciarAtendimentoGrupo(grupo) {
   state.currentListaServicosRegistro = [...grupo.servicosUnificados];
 
   playChime("start");
+  iniciarGravacaoCabine().catch(() => {});
 
   // Alterna layout: Esquerda vira Parâmetros Anteriores, Direita vira Atendimento Ativo
   if (elLeftFila) elLeftFila.style.display = "none";
@@ -672,6 +679,7 @@ async function iniciarAtendimentoGrupo(grupo) {
 
 function voltarParaFila() {
   salvarRascunhoCabine();
+  cancelarGravacaoCabine();
   pararCronometroCabine();
   grupoAtivo = null;
   historicoLaserAtivo = [];
@@ -1475,6 +1483,21 @@ async function finalizarAtendimentoCabine() {
     }
 
     if (falhas === 0) {
+      // Captura o áudio imediatamente (libera o microfone em <50ms) e envia ao Drive em segundo plano
+      // para não travar a tela da aplicadora enquanto sobe o arquivo.
+      const capturaAudio = await capturarBlobGravacaoAtual();
+      if (capturaAudio) {
+        const codsAg = agsAlvo.map(a => String(a.codConsulta || a.id || "").trim()).filter(Boolean);
+        const metaAudio = {
+          codCliente: grupoAtivo.codCliente,
+          nomeCliente: grupoAtivo.clienteNome,
+          data: obterDataHojeIso(),
+          horario: grupoAtivo.horaIni,
+          codsAgendamento: codsAg
+        };
+        enviarBlobGravacaoParaDrive(capturaAudio, metaAudio).catch(() => {});
+      }
+
       if (grupoAtivo?.key) rascunhoCabinePorGrupo.delete(grupoAtivo.key);
       playChime("finish");
       voltarParaFila();

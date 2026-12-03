@@ -13,7 +13,9 @@
   ],
   "host_permissions": [
     "https://app.bellesoftware.com.br/*",
-    "https://atendiai.vercel.app/*"
+    "https://atendiai.vercel.app/*",
+    "https://script.google.com/*",
+    "https://script.googleusercontent.com/*"
   ],
   "background": {
     "service_worker": "background.js"

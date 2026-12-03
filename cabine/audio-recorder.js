@@ -179,6 +179,7 @@ export async function capturarBlobGravacaoAtual() {
 }
 
 export async function enviarBlobGravacaoParaDrive(captura, {
+  unidade = "",
   codCliente = "",
   nomeCliente = "Cliente",
   data = "",
@@ -199,13 +200,15 @@ export async function enviarBlobGravacaoParaDrive(captura, {
     : "";
   const nomeArquivo = `${horaLimpa}${agsStr}.${ext}`;
   const tamanhoMb = (blob.size / (1024 * 1024)).toFixed(2);
+  const unidadeLimpa = String(unidade || "Sem Unidade").trim();
 
-  console.log(`[AudioCabine] 📤 Enviando áudio (${tamanhoMb} MB) para Google Drive: ${codCliente} - ${nomeCliente} / ${data} / ${nomeArquivo}`);
+  console.log(`[AudioCabine] 📤 Enviando áudio (${tamanhoMb} MB) para Google Drive: ${unidadeLimpa} / ${codCliente} - ${nomeCliente} / ${data} / ${nomeArquivo}`);
 
   try {
     const audioBase64 = await blobParaBase64(blob);
     const payload = {
       token: DRIVE_WEBHOOK_TOKEN,
+      unidade: unidadeLimpa,
       codCliente: String(codCliente || "SEM_COD").trim(),
       nomeCliente: String(nomeCliente || "Cliente").trim(),
       data: String(data || "").trim(),

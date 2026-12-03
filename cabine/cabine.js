@@ -1488,7 +1488,13 @@ async function finalizarAtendimentoCabine() {
       const capturaAudio = await capturarBlobGravacaoAtual();
       if (capturaAudio) {
         const codsAg = agsAlvo.map(a => String(a.codConsulta || a.id || "").trim()).filter(Boolean);
+        const nomeUnidadeAtual = String(
+          state.currentClinicaNome ||
+          elUnidadeNome?.textContent ||
+          `Unidade ${state.currentCodEstab || "1"}`
+        ).trim();
         const metaAudio = {
+          unidade: nomeUnidadeAtual,
           codCliente: grupoAtivo.codCliente,
           nomeCliente: grupoAtivo.clienteNome,
           data: obterDataHojeIso(),

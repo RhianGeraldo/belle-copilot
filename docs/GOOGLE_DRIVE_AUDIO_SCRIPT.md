@@ -34,8 +34,9 @@ function doPost(e) {
     }
 
     const raiz = DriveApp.getFolderById(PASTA_RAIZ_ID);
+    const pastaUnidade = obterOuCriarPasta(raiz, body.unidade || "Sem Unidade");
     const nomePastaCliente = `${body.codCliente || "SEM_COD"} - ${body.nomeCliente || "Cliente"}`.trim();
-    const pastaCliente = obterOuCriarPasta(raiz, nomePastaCliente);
+    const pastaCliente = obterOuCriarPasta(pastaUnidade, nomePastaCliente);
     const pastaDia = obterOuCriarPasta(pastaCliente, body.data || "sem-data");
 
     const bytes = Utilities.base64Decode(body.audioBase64);
@@ -60,7 +61,8 @@ function doPost(e) {
 
 ```text
 📁 Pasta Raiz (152S4PEOgIxh2leHs8fco86v4h_eGrCql)
-└── 📁 {codCliente} - {Nome da Cliente}
-    └── 📁 {AAAA-MM-DD}
-        └── 🎙️ {HHhMM}_#{codAgendamento}.webm
+└── 📁 {Unidade}
+    └── 📁 {codCliente} - {Nome da Cliente}
+        └── 📁 {AAAA-MM-DD}
+            └── 🎙️ {HHhMM}_#{codAgendamento}.webm
 ```

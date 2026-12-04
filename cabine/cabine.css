@@ -1016,6 +1016,41 @@ html, body {
   color: #7E22CE;
 }
 
+/* Faixa compacta e direta: O que ofertar hoje */
+.cabine-oferta-compact {
+  background: #FFFBEB;
+  border: 1.5px solid #FDE68A;
+  border-left: 4px solid #FFB800;
+  border-radius: 12px;
+  padding: 11px 14px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.cabine-oferta-icon {
+  font-size: 18px;
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+
+.cabine-oferta-content {
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: #334155;
+}
+
+.cabine-oferta-label {
+  font-weight: 900;
+  color: #92400E;
+  margin-right: 4px;
+}
+
+.cabine-oferta-texto strong {
+  color: #0f172a;
+  font-weight: 800;
+}
+
 /* Saldos Grid */
 .cabine-saldos-grid {
   display: grid;

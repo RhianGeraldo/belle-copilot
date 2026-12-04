@@ -12,6 +12,8 @@ import {
   montarArrGridDeGridSala,
   buscarParametrosLaserApi,
   buscarSaldoVendaPlanoApi,
+  buscarVendasPlanosClienteApi,
+  buscarDadosClienteApi,
   salvarParametrosLaserEmLoteApi,
   atualizarServicosAgendamentoApi,
   alterarStatusAgendamentoApi,
@@ -26,6 +28,9 @@ import {
   verificarParametrosObrigatorios,
   verificarEvolucaoParametros
 } from '../sidepanel/engines/laser-safety.js';
+import { consolidarPerfilClinicoCompleto } from '../sidepanel/engines/cadencia-ofertas.js';
+import { normalizarSexo } from '../sidepanel/engines/catalogo-areas.js';
+import { gerarDicaOfertaCabineIa } from '../sidepanel/core/ai-client.js';
 import {
   iniciarGravacaoCabine,
   capturarBlobGravacaoAtual,
@@ -88,6 +93,8 @@ const elTimerMeta = document.getElementById("cab-timer-meta");
 
 const elAtendQtdServicos = document.getElementById("cab-atend-qtd-servicos");
 const elAtendSaldos = document.getElementById("cab-atend-saldos");
+const elCardOfertas = document.getElementById("cab-card-ofertas");
+const elOfertasTexto = document.getElementById("cab-ofertas-texto");
 const elAtendQtdParams = document.getElementById("cab-atend-qtd-params");
 const elAtendStatusSalvar = document.getElementById("cab-atend-status-salvar");
 const elAtendForms = document.getElementById("cab-atend-forms");
@@ -122,6 +129,8 @@ let filaAgrupada = [];
 let grupoSelecionadoPreview = null;
 let grupoAtivo = null; // { key, clienteNome, codCliente, agendamentos: [...], servicosUnificados: [...], metaMin }
 let historicoLaserAtivo = [];
+let saldosAtivosCabine = [];
+let sexoClienteAtivo = null;
 let timerInterval = null;
 let sessaoInicioMs = null;
 let finalizando = false;
@@ -642,12 +651,167 @@ function pararCronometroCabine() {
   notificarParentStatus("");
 }
 
+// ================= O QUE OFERTAR HOJE (IA + FALLBACK MULTI-ÁREA) =================
+let ultimaAssinaturaOfertaIa = "";
+
+function formatarListaNatural(itens) {
+  const limpos = [...new Set((itens || []).filter(Boolean))];
+  if (limpos.length === 0) return "";
+  if (limpos.length === 1) return `<strong>${limpos[0]}</strong>`;
+  const copia = [...limpos];
+  const ult = copia.pop();
+  return `${copia.map(x => `<strong>${x}</strong>`).join(", ")} e <strong>${ult}</strong>`;
+}
+
+function limparNomeAreaCurto(nome) {
+  return String(nome || "")
+    .replace(/^\d+\s*-\s*/, "")
+    .replace(/\s*-\s*depila[cç][aã]o\s+a\s+laser.*/i, "")
+    .replace(/\(.*?\)/g, "")
+    .replace(/\bEXCETO\s+ANAL\b/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function montarAreasHojeComProgresso() {
+  if (!grupoAtivo) return [];
+  return (grupoAtivo.servicosUnificados || []).map(s => {
+    const nomeLimpo = s.nome.replace(/^\d+\s*-\s*/, "").trim();
+    const normAlvo = normalizarNomeAreaParaMatch(nomeLimpo);
+    const saldo = (saldosAtivosCabine || []).find(item => {
+      const c = item.cod_servico || item.codServ;
+      if (s.cod_servico && c && String(c) === String(s.cod_servico)) return true;
+      const nItem = normalizarNomeAreaParaMatch(item.servico || item.nome || "");
+      return normAlvo && nItem && (nItem.includes(normAlvo) || normAlvo.includes(nItem));
+    });
+
+    const feitas = saldo ? (parseInt(saldo.gasto ?? saldo.realizadas ?? 0, 10) || 0) : 0;
+    const total = saldo ? (parseInt(saldo.quantidade ?? saldo.contratadas ?? 0, 10) || 0) : 0;
+    const restantes = total > 0 ? Math.max(0, total - feitas) : null;
+    return {
+      nome: limparNomeAreaCurto(nomeLimpo) || nomeLimpo,
+      feitas,
+      total,
+      restantes
+    };
+  });
+}
+
+function montarFraseFallbackMultiArea(areasHoje, sugestoesNovas, planosHoje) {
+  const textoNovas = formatarListaNatural(sugestoesNovas.slice(0, 2));
+  const ehCortesia = planosHoje.some(p => String(p).toLowerCase().includes("cortesia")) ||
+    (areasHoje.length > 0 && areasHoje.every(a => a.total > 0 && a.total <= 3));
+
+  if (ehCortesia) {
+    const nomes = formatarListaNatural(areasHoje.map(a => a.nome));
+    return `Você pode ofertar o <strong>pacote completo de 10 sessões</strong> de ${nomes}${textoNovas ? `, e também sugerir ${textoNovas}` : ""}.`;
+  }
+
+  const areasAcabando = areasHoje.filter(a => a.total >= 5 && (a.restantes <= 2 || (a.feitas / a.total) >= 0.8));
+  if (areasAcabando.length > 0) {
+    const nomesAcabando = formatarListaNatural(areasAcabando.map(a => a.nome));
+    const minRest = Math.min(...areasAcabando.map(a => a.restantes ?? 2));
+    const motivo = minRest <= 1 ? "já estão na última sessão" : `restam apenas ${minRest} sessões`;
+    const verbo = areasAcabando.length > 1 ? `elas ${motivo}` : (minRest <= 1 ? "ela já está na última sessão" : `restam apenas ${minRest} sessões`);
+    return `Você pode ofertar o <strong>plano de manutenção de 5 sessões</strong> de ${nomesAcabando}, porque ${verbo}${textoNovas ? `, e também novas áreas como ${textoNovas}` : ""}.`;
+  }
+
+  if (textoNovas) {
+    const nomesHoje = formatarListaNatural(areasHoje.slice(0, 3).map(a => a.nome));
+    return `Ela já faz ${nomesHoje} — ótimo momento para ofertar novas áreas como ${textoNovas}.`;
+  }
+  return "";
+}
+
+function atualizarOfertasCabine(agendarIa = true) {
+  if (!elCardOfertas || !elOfertasTexto || !grupoAtivo) return;
+  const appPrincipal = grupoAtivo.agendamentos[0];
+  if (!appPrincipal || grupoAtivo.isAvaliacao) {
+    elCardOfertas.style.display = "none";
+    return;
+  }
+
+  let perfil = null;
+  try {
+    perfil = consolidarPerfilClinicoCompleto(
+      appPrincipal,
+      saldosAtivosCabine,
+      historicoLaserAtivo,
+      sexoClienteAtivo
+    );
+  } catch (err) {
+    console.warn("[Cabine] Erro ao consolidar sugestão de oferta:", err);
+  }
+
+  const areasHoje = montarAreasHojeComProgresso();
+  const planosHoje = grupoAtivo.agendamentos.map(a => a.nomePlano || a.procedimento).filter(Boolean);
+  const sugestoesNovas = (perfil?.areasNuncaFeitas || [])
+    .slice(0, 6)
+    .map(a => (typeof a === "string" ? a : (a?.nome || a?.label || "")))
+    .filter(Boolean);
+  const orcamentosPendentes = (perfil?.orcamentosPendentes || [])
+    .map(o => o?.nomePlano || o?.plano || "")
+    .filter(Boolean);
+
+  const fallbackHtml = montarFraseFallbackMultiArea(areasHoje, sugestoesNovas, planosHoje);
+
+  // Chama a IA gratuita 1 única vez com todos os dados consolidados.
+  // Só exibe o fallback local se a IA falhar ou retornar vazio (evita trocar a frase na tela).
+  if (!agendarIa) {
+    if (fallbackHtml) {
+      elOfertasTexto.innerHTML = fallbackHtml;
+      elCardOfertas.style.display = "flex";
+    } else {
+      elCardOfertas.style.display = "none";
+    }
+    return;
+  }
+
+  const chaveGrupo = grupoAtivo.key;
+  const assinatura = JSON.stringify({ chaveGrupo, areasHoje, sugestoesNovas: sugestoesNovas.slice(0, 4), sexoClienteAtivo });
+  if (assinatura === ultimaAssinaturaOfertaIa) return;
+  ultimaAssinaturaOfertaIa = assinatura;
+
+  gerarDicaOfertaCabineIa({
+    clienteNome: grupoAtivo.clienteNome,
+    sexo: sexoClienteAtivo,
+    planosHoje,
+    areasHoje,
+    areasNuncaFeitas: sugestoesNovas,
+    orcamentosPendentes
+  }).then(textoIa => {
+    if (!grupoAtivo || grupoAtivo.key !== chaveGrupo) return;
+    if (textoIa) {
+      elOfertasTexto.textContent = textoIa;
+      elCardOfertas.style.display = "flex";
+    } else if (fallbackHtml) {
+      elOfertasTexto.innerHTML = fallbackHtml;
+      elCardOfertas.style.display = "flex";
+    } else {
+      elCardOfertas.style.display = "none";
+    }
+  }).catch(err => {
+    console.warn("[Cabine] IA indisponível, usando resumo multi-área local:", err?.message || err);
+    if (!grupoAtivo || grupoAtivo.key !== chaveGrupo) return;
+    if (fallbackHtml) {
+      elOfertasTexto.innerHTML = fallbackHtml;
+      elCardOfertas.style.display = "flex";
+    } else {
+      elCardOfertas.style.display = "none";
+    }
+  });
+}
+
 // ================= INICIAR ATENDIMENTO NA CABINE =================
 async function iniciarAtendimentoGrupo(grupo) {
   if (!grupo) return;
   silenciarAlertaAguardando();
   grupoAtivo = grupo;
   historicoLaserAtivo = [];
+  saldosAtivosCabine = [];
+  sexoClienteAtivo = null;
+  state.todosPacotesCliente = [];
+  state.todosSaldosCliente = [];
   state.selectedAppointment = grupo.agendamentos[0];
   state.currentServicosAgendadosHoje = [...grupo.servicosUnificados];
   state.currentListaServicosRegistro = [...grupo.servicosUnificados];
@@ -684,8 +848,17 @@ async function iniciarAtendimentoGrupo(grupo) {
   iniciarCronometroCabine(grupo.metaMin);
 
   // Renderiza saldos iniciais e formulários imediatamente (0ms)
+  ultimaAssinaturaOfertaIa = "";
   renderizarSaldosCabine([]);
   renderizarFormulariosCabine(grupo.servicosUnificados, []);
+  if (elCardOfertas && elOfertasTexto) {
+    if (grupo.isAvaliacao) {
+      elCardOfertas.style.display = "none";
+    } else {
+      elOfertasTexto.innerHTML = `<em style="color:#92400e;">Analisando histórico e áreas da cliente...</em>`;
+      elCardOfertas.style.display = "flex";
+    }
+  }
 
   // Carrega histórico de parâmetros na coluna esquerda
   if (elHistDataBadge) elHistDataBadge.textContent = "Buscando...";
@@ -693,19 +866,41 @@ async function iniciarAtendimentoGrupo(grupo) {
     elHistLista.innerHTML = `<div class="cabine-empty-state"><div class="cabine-spinner"></div><p>Consultando prontuário da cliente...</p></div>`;
   }
 
+  const promessasContexto = [];
+
   if (grupo.codCliente && state.currentToken) {
-    buscarParametrosLaserApi(state.currentToken, grupo.codCliente, state.currentCodEstab)
-      .then(registros => {
-        if (!grupoAtivo || grupoAtivo.key !== grupo.key) return;
-        historicoLaserAtivo = Array.isArray(registros) ? registros : [];
-        state.ultimosRegistrosLaserCliente = historicoLaserAtivo;
-        renderizarHistoricoEsquerda(historicoLaserAtivo);
-        atualizarFormulariosComHistorico(historicoLaserAtivo);
-      })
-      .catch(() => {
-        if (!grupoAtivo || grupoAtivo.key !== grupo.key) return;
-        renderizarHistoricoEsquerda([]);
-      });
+    promessasContexto.push(
+      buscarParametrosLaserApi(state.currentToken, grupo.codCliente, state.currentCodEstab)
+        .then(registros => {
+          if (!grupoAtivo || grupoAtivo.key !== grupo.key) return;
+          historicoLaserAtivo = Array.isArray(registros) ? registros : [];
+          state.ultimosRegistrosLaserCliente = historicoLaserAtivo;
+          renderizarHistoricoEsquerda(historicoLaserAtivo);
+          atualizarFormulariosComHistorico(historicoLaserAtivo);
+        })
+        .catch(() => {
+          if (!grupoAtivo || grupoAtivo.key !== grupo.key) return;
+          renderizarHistoricoEsquerda([]);
+        })
+    );
+
+    promessasContexto.push(
+      buscarDadosClienteApi(state.currentToken, grupo.codCliente)
+        .then(dados => {
+          if (!grupoAtivo || grupoAtivo.key !== grupo.key) return;
+          if (dados?.sexo) sexoClienteAtivo = normalizarSexo(dados.sexo);
+        })
+        .catch(() => {})
+    );
+
+    promessasContexto.push(
+      buscarVendasPlanosClienteApi(state.currentToken, grupo.codCliente, state.currentCodEstab)
+        .then(pacotes => {
+          if (!grupoAtivo || grupoAtivo.key !== grupo.key) return;
+          if (Array.isArray(pacotes)) state.todosPacotesCliente = pacotes;
+        })
+        .catch(() => {})
+    );
   } else {
     renderizarHistoricoEsquerda([]);
   }
@@ -713,14 +908,24 @@ async function iniciarAtendimentoGrupo(grupo) {
   // Busca saldos de todos os planos agendados hoje em paralelo
   const agsComOrc = grupo.agendamentos.filter(a => a.codOrcamento);
   if (agsComOrc.length > 0 && state.currentToken) {
-    Promise.all(agsComOrc.map(a =>
-      buscarSaldoVendaPlanoApi(state.currentToken, a.codOrcamento, a.codPlano, a.idGeinfo, state.currentCodEstab)
-    )).then(resps => {
-      if (!grupoAtivo || grupoAtivo.key !== grupo.key) return;
-      const saldos = resps.flat().filter(Boolean);
-      renderizarSaldosCabine(saldos);
-    }).catch(() => {});
+    promessasContexto.push(
+      Promise.all(agsComOrc.map(a =>
+        buscarSaldoVendaPlanoApi(state.currentToken, a.codOrcamento, a.codPlano, a.idGeinfo, state.currentCodEstab)
+      )).then(resps => {
+        if (!grupoAtivo || grupoAtivo.key !== grupo.key) return;
+        const saldos = resps.flat().filter(Boolean);
+        saldosAtivosCabine = saldos;
+        state.todosSaldosCliente = saldos;
+        renderizarSaldosCabine(saldos);
+      }).catch(() => {})
+    );
   }
+
+  // Aguarda TODAS as fontes de dados terminarem juntas e dispara a IA UMA ÚNICA VEZ
+  Promise.allSettled(promessasContexto).then(() => {
+    if (!grupoAtivo || grupoAtivo.key !== grupo.key) return;
+    atualizarOfertasCabine(true);
+  });
 }
 
 function voltarParaFila() {

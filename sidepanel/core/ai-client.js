@@ -8,12 +8,23 @@
 
 import { state } from './state.js';
 
-const _OR_KEY_ENCODED = "c2stb3ItdjEtMWZlMTEzMDhmNDVmZjliZTY1MzY2MDk2YjI0ZmI1M2Y5MTM2YmMzNThjYjc1NDhlNjA3OGEzZTFlNTI3YzE4MA==";
+const _OR_KEY_ENCODED = "c2stb3ItdjEtNmMyNGRhYzczOTU0NDY1NzRkZWY1MWUxYWRlYjcxM2FhZWQ2MmU3OWY0ZjUxMGQwYzViMzI0YTU1MGYyOWEzMg==";
 export const OPENROUTER_DEFAULT_KEY = (typeof atob === "function") 
   ? atob(_OR_KEY_ENCODED) 
   : (typeof Buffer !== "undefined" ? Buffer.from(_OR_KEY_ENCODED, "base64").toString("utf-8") : "");
-export const OPENROUTER_DEFAULT_MODEL = "openai/gpt-4o-mini";
+export const OPENROUTER_DEFAULT_MODEL = "openrouter/free";
+export const OPENROUTER_FREE_MODELS = [
+  "openrouter/free",
+  "baidu/ernie-5.5-flash-preview:free",
+  "nvidia/nemotron-3.5-lightning:free",
+  "google/gemma-4-26b-a4b-it:free"
+];
 const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
+
+function ehModeloGratuito(nomeModelo) {
+  const m = String(nomeModelo || "").trim().toLowerCase();
+  return m === "openrouter/free" || m.endsWith(":free");
+}
 
 // Cache em memória para respostas de IA (evita chamadas repetidas desnecessárias)
 const aiCache = new Map();
@@ -31,23 +42,31 @@ export async function obterConfiguracaoIa() {
     if (typeof chrome !== "undefined" && chrome.storage?.local) {
       const res = await new Promise(r => chrome.storage.local.get(["openRouterApiKey", "openRouterModel"], r));
       if (res?.openRouterApiKey) apiKey = res.openRouterApiKey.trim();
-      if (res?.openRouterModel) model = res.openRouterModel.trim();
+      // Trava anti-custo: só aceita modelo salvo se for estritamente gratuito (:free ou openrouter/free)
+      if (res?.openRouterModel && ehModeloGratuito(res.openRouterModel)) {
+        model = res.openRouterModel.trim();
+      }
     }
   } catch (e) {
     // Silencioso, usa defaults
+  }
+
+  if (!ehModeloGratuito(model)) {
+    model = OPENROUTER_DEFAULT_MODEL;
   }
 
   return { apiKey, model };
 }
 
 /**
- * Salva customização de chave ou modelo da IA no storage local
+ * Salva customização de chave ou modelo da IA no storage local (apenas modelos gratuitos)
  */
 export async function salvarConfiguracaoIa({ apiKey, model }) {
+  const modeloSeguro = (model && ehModeloGratuito(model)) ? model.trim() : OPENROUTER_DEFAULT_MODEL;
   if (typeof chrome !== "undefined" && chrome.storage?.local) {
     await new Promise(r => chrome.storage.local.set({
       openRouterApiKey: apiKey ? apiKey.trim() : OPENROUTER_DEFAULT_KEY,
-      openRouterModel: model ? model.trim() : OPENROUTER_DEFAULT_MODEL
+      openRouterModel: modeloSeguro
     }, r));
   }
 }
@@ -74,60 +93,74 @@ export async function chamarIaOpenRouter({ systemPrompt = "", prompt = "", tempe
   }
 
   const execPromessa = (async () => {
-    const payload = {
-      model: model,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: prompt }
-      ],
-      temperature: temperature,
-      max_tokens: maxTokens
-    };
-
-    if (responseFormat) {
-      payload.response_format = responseFormat;
-    }
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 18000); // 18s timeout
+    const modelosTentativa = [model, ...OPENROUTER_FREE_MODELS.filter(m => m !== model)].filter(ehModeloGratuito);
+    let ultimoErro = null;
 
     try {
-      const res = await fetch(OPENROUTER_API_URL, {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-          "HTTP-Referer": "https://belle-copilot.local",
-          "X-Title": "Belle Copilot"
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      });
+      for (const modeloAtual of modelosTentativa) {
+        const payload = {
+          model: modeloAtual,
+          reasoning: { enabled: false },
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: prompt }
+          ],
+          temperature: temperature,
+          max_tokens: maxTokens
+        };
 
-      clearTimeout(timeout);
+        if (responseFormat && modeloAtual === modelosTentativa[0]) {
+          payload.response_format = responseFormat;
+        }
 
-      if (!res.ok) {
-        const errText = await res.text().catch(() => "");
-        throw new Error(`Erro OpenRouter HTTP ${res.status}: ${errText.substring(0, 200)}`);
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 18000);
+
+        try {
+          const res = await fetch(OPENROUTER_API_URL, {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+              "HTTP-Referer": "https://belle-copilot.local",
+              "X-Title": "Belle Copilot"
+            },
+            body: JSON.stringify(payload),
+            signal: controller.signal
+          });
+
+          clearTimeout(timeout);
+
+          if (!res.ok) {
+            const errText = await res.text().catch(() => "");
+            ultimoErro = new Error(`Erro OpenRouter (${modeloAtual}) HTTP ${res.status}: ${errText.substring(0, 200)}`);
+            console.warn(`[IA] ⚠️ Modelo gratuito ${modeloAtual} falhou (HTTP ${res.status}), tentando próximo...`);
+            continue;
+          }
+
+          const data = await res.json();
+          const resposta = data.choices?.[0]?.message?.content?.trim() || "";
+
+          if (!resposta) {
+            ultimoErro = new Error(`A IA (${modeloAtual}) retornou resposta vazia.`);
+            console.warn(`[IA] ⚠️ Modelo gratuito ${modeloAtual} retornou vazio, tentando próximo...`);
+            continue;
+          }
+
+          if (cacheKey) {
+            aiCache.set(cacheKey, resposta);
+          }
+          return resposta;
+        } catch (err) {
+          clearTimeout(timeout);
+          ultimoErro = err.name === "AbortError"
+            ? new Error("Tempo limite de resposta da IA excedido (18s).")
+            : err;
+          console.warn(`[IA] ⚠️ Falha no modelo gratuito ${modeloAtual}:`, ultimoErro.message);
+        }
       }
 
-      const data = await res.json();
-      const resposta = data.choices?.[0]?.message?.content?.trim() || "";
-
-      if (!resposta) {
-        throw new Error("A IA retornou uma resposta vazia.");
-      }
-
-      if (cacheKey) {
-        aiCache.set(cacheKey, resposta);
-      }
-      return resposta;
-    } catch (err) {
-      clearTimeout(timeout);
-      if (err.name === "AbortError") {
-        throw new Error("Tempo limite de resposta da IA excedido (18s). Verifique sua conexão.");
-      }
-      throw err;
+      throw ultimoErro || new Error("Nenhum modelo gratuito do OpenRouter respondeu no momento.");
     } finally {
       if (cacheKey) {
         inFlightRequests.delete(cacheKey);
@@ -544,4 +577,57 @@ Extraia o JSON agora:`;
       mensagemWhatsapp: `Olá, ${clienteNome.split(' ')[0]}! Foi ótimo te atender hoje. Conforme combinamos, estamos reservando seu ${nomePlanoFallback}${valorEstimadoFallback !== "A definir" ? " por " + condicaoFallback : ""} para darmos continuidade ao seu tratamento!`
     };
   }
+}
+
+/**
+ * Gera uma dica curta, direta e inteligente (1 a 2 frases) para a aplicadora bater o olho na Cabine
+ * considerando TODAS as áreas da sessão, seus saldos individuais e áreas complementares nunca feitas.
+ */
+export async function gerarDicaOfertaCabineIa({
+  clienteNome = "Cliente",
+  sexo = null,
+  planosHoje = [],
+  areasHoje = [],
+  areasNuncaFeitas = [],
+  orcamentosPendentes = []
+} = {}) {
+  const primeiroNome = String(clienteNome || "Cliente").split(" ")[0];
+  const linhasAreas = (areasHoje || []).map(a => {
+    const prog = a.total > 0 ? `${a.feitas}/${a.total} (faltam ${a.restantes})` : "sem saldo informado";
+    return `- ${a.nome}: ${prog}`;
+  }).join("\n");
+
+  const systemPrompt = `Você é um mentor comercial sênior de clínica de depilação a laser ajudando a aplicadora DENTRO DA CABINE.
+Sua tarefa é escrever uma recomendação ULTRA DIRETA, natural e fácil de bater o olho (máximo 2 frases curtas, até 240 caracteres).
+
+REGRAS CLÍNICAS E COMERCIAIS OBRIGATÓRIAS:
+1. Analise TODAS as áreas listadas em conjunto — NUNCA cite só uma área se houver 2 ou mais acabando juntas!
+2. Áreas na reta final (faltando 0, 1 ou 2 sessões, ou >= 80% concluídas): recomende ofertar o "plano de manutenção de 5 sessões" AGRUPANDO todas as áreas que estão acabando (ex: "manutenção de 5 sessões de Axilas, Virilha e Perianal").
+3. Cortesia (pacote com <= 3 sessões totais): recomende fechar o "pacote completo de 10 sessões" para resultado definitivo.
+4. Cross-sell inteligente: sugira 1 ou 2 áreas novas SOMENTE da lista de "Áreas que ainda não faz" (priorize sinergia: ex. se faz Meia Perna, sugira Coxa para fechar Perna Inteira). NUNCA sugira uma área que já esteja na lista de hoje.
+${orcamentosPendentes?.length ? "5. Lembre brevemente de retomar o orçamento pendente listado abaixo.\n6." : "5."} FORMATO: Responda APENAS com o texto direto em português do Brasil, falando com a aplicadora ("Você pode ofertar..."). Sem títulos, sem listas/bullets, sem markdown, sem aspas, sem inventar preços ou dados que não foram informados.`;
+
+  const prompt = `Cliente: ${primeiroNome}${sexo ? ` (${sexo === "M" ? "Masculino" : "Feminino"})` : ""}
+Plano(s) de hoje: ${(planosHoje || []).join(" | ") || "Não informado"}
+Áreas e sessões de hoje:
+${linhasAreas || "- Nenhuma área discriminada"}
+Áreas que ainda não faz (candidatas para cross-sell): ${(areasNuncaFeitas || []).slice(0, 6).join(", ") || "Nenhuma sugerida"}
+${orcamentosPendentes?.length ? `Orçamentos pendentes: ${orcamentosPendentes.join(", ")}` : ""}
+
+Escreva a dica curta de o que ofertar hoje:`;
+
+  const cacheKey = `cabine_dica|${clienteNome}|${linhasAreas}|${(areasNuncaFeitas || []).slice(0, 4).join(",")}`;
+  const resposta = await chamarIaOpenRouter({
+    systemPrompt,
+    prompt,
+    temperature: 0.35,
+    maxTokens: 160,
+    cacheKeyOverride: cacheKey
+  });
+
+  return String(resposta || "")
+    .replace(/^["'“”]+|["'“”]+$/g, "")
+    .replace(/\*\*/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }

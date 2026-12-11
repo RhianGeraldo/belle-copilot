@@ -196,14 +196,49 @@
             </div>
           </div>
 
-          <!-- B) CORPO COM SCROLL INTERNO: OPORTUNIDADE + SALDOS + PARÂMETROS DE HOJE -->
+          <!-- BARRA DE ETAPAS DO ATENDIMENTO (1. IA Ao Vivo -> 2. Parâmetros do Laser) -->
+          <div class="cab-session-steps-bar" id="cab-session-steps-bar">
+            <div class="cab-session-step-item active" id="cab-step-ind-1">
+              <span class="cab-session-step-num">1</span>
+              <span>IA Ao Vivo & Orçamento</span>
+            </div>
+            <div class="cab-session-step-arrow">➜</div>
+            <div class="cab-session-step-item" id="cab-step-ind-2">
+              <span class="cab-session-step-num">2</span>
+              <span>Parâmetros do Laser</span>
+            </div>
+          </div>
+
+          <!-- B) CORPO COM SCROLL INTERNO: ETAPA 1 (IA AO VIVO) -> ETAPA 2 (PARÂMETROS) -->
           <div class="cabine-active-scroll" id="cab-active-scroll">
-            <!-- O que Ofertar Hoje (Frase direta e escaneável) -->
-            <div class="cabine-oferta-compact" id="cab-card-ofertas" style="display: none;">
-              <span class="cabine-oferta-icon">💡</span>
-              <div class="cabine-oferta-content">
-                <span class="cabine-oferta-label">O que ofertar hoje:</span>
-                <span class="cabine-oferta-texto" id="cab-ofertas-texto"></span>
+            <!-- ETAPA 1: TRÍADE DE VENDA NA CABINE (O QUÊ • POR QUÊ • COMO) -->
+            <div class="cabine-section-card cab-coach-minimal" id="atend-card-ofertas" style="display: none;">
+              <div class="cab-coach-min-head">
+                <span class="cab-coach-fase-pill" id="cab-coach-fase-pill">⚡ Preparando oferta...</span>
+                <span class="cab-coach-mic-pill" id="cab-coach-mic-pill">
+                  <span class="cab-coach-mic-dot"></span>
+                  <span id="cab-coach-mic-label">Ouvindo</span>
+                </span>
+              </div>
+
+              <!-- 1. O QUÊ + 2. POR QUÊ -->
+              <div class="cab-coach-brief" id="cab-coach-brief">
+                <div class="cab-coach-triad-row">
+                  <span class="cab-coach-triad-label label-what">O QUÊ</span>
+                  <span class="cab-coach-brief-what" id="cab-coach-o-que">Analisando perfil da cliente...</span>
+                </div>
+                <div class="cab-coach-triad-row" id="cab-coach-por-que-row">
+                  <span class="cab-coach-triad-label label-why">POR QUÊ</span>
+                  <span class="cab-coach-brief-why" id="cab-coach-por-que"></span>
+                </div>
+              </div>
+
+              <!-- 3. COMO (Fala pronta ao vivo) -->
+              <div class="cab-coach-min-speech" id="cab-coach-hero">
+                <span class="cab-coach-triad-label label-how">COMO FALAR</span>
+                <p class="cab-coach-min-text" id="cab-coach-fala">
+                  Preparando o que falar...
+                </p>
               </div>
             </div>
 
@@ -221,8 +256,8 @@
               </div>
             </div>
 
-            <!-- Parâmetros de Hoje -->
-            <div class="cabine-section-card cabine-section-params">
+            <!-- Parâmetros de Hoje (Etapa 2 — substitui a IA Ao Vivo após lançar orçamento) -->
+            <div class="cabine-section-card cabine-section-params" id="cab-section-params" style="display: none;">
               <div class="cabine-section-head">
                 <div class="cabine-section-title">
                   <span>📝</span>
@@ -245,8 +280,11 @@
               ◀ Voltar à Fila
             </button>
             <div class="cabine-footer-right">
+              <button type="button" class="cabine-btn-orcamento-footer" id="btn-lancar-orcamento-consolidado" title="Lançar orçamento rápido por voz ou texto direto no Atendi CRM">
+                🎙️ Lançar Orçamento
+              </button>
               <button type="button" class="cabine-btn-finish" id="cab-btn-finalizar">
-                ✅ Finalizar Atendimento & Liberar Cabine
+                ✅ Finalizar Atendimento
               </button>
             </div>
           </footer>
@@ -343,6 +381,134 @@
       <div class="cabine-modal-footer">
         <button type="button" class="cabine-btn-secondary" id="cab-btn-falhou-cancelar">Cancelar</button>
         <button type="button" class="cabine-btn-danger" id="cab-btn-falhou-confirmar">Confirmar Falhou</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- 6. MODAL: LANÇAR ORÇAMENTO RÁPIDO (VOZ & TEXTO + IA CRM)  -->
+  <!-- ========================================================= -->
+  <div id="modal-lancar-orcamento" class="modal-overlay modal-popup-center" style="display: none;">
+    <div class="modal-card popup-orcamento-box">
+      <div class="popup-orcamento-header">
+        <div class="popup-orcamento-title-wrap">
+          <div class="popup-orcamento-icon-circle">🎙️</div>
+          <div>
+            <h3 class="popup-orcamento-title">Lançar Orçamento</h3>
+            <span id="popup-orcamento-cliente-sub" class="popup-orcamento-subinfo">Cliente em Atendimento</span>
+          </div>
+        </div>
+        <button type="button" class="btn-close-modal" id="btn-fechar-modal-orcamento" title="Fechar">✕</button>
+      </div>
+
+      <div class="popup-orcamento-body">
+        <!-- Seleção Rápida das Ofertas Sugeridas -->
+        <div id="popup-orcamento-chips-container" class="popup-orcamento-chips-wrap" style="display: none;">
+          <span class="popup-orcamento-chips-label">💡 Sugestões da sessão (toque para incluir):</span>
+          <div id="popup-orcamento-chips-list" class="popup-orcamento-chips-list"></div>
+        </div>
+
+        <div class="popup-orcamento-field-wrap">
+          <label class="popup-orcamento-question" for="input-relato-orcamento">
+            O que foi combinado na cabine?
+          </label>
+
+          <div class="popup-input-mic-wrap">
+            <textarea id="input-relato-orcamento" class="popup-textarea-orcamento" placeholder="Fale ou digite o que foi ofertado (ex: Pacote de 10 sessões de pernas completas em 12x de 89,90)..." rows="3"></textarea>
+
+            <div class="popup-mic-bar">
+              <span id="status-mic-orcamento" class="mic-status-label" style="display: none;">
+                🔴 Gravando áudio... Fale agora.
+              </span>
+              <button type="button" id="btn-mic-orcamento" class="btn-mic-gravar" title="Gravar por voz">
+                <span class="mic-icon">🎙️</span>
+                <span class="mic-txt" id="txt-mic-status">Falar por voz</span>
+              </button>
+            </div>
+          </div>
+          <span class="popup-orcamento-hint">✨ A IA identifica áreas, valores e gera a oportunidade no CRM Atendi.</span>
+        </div>
+
+        <div id="loading-ia-orcamento" class="spinner-container" style="display: none;">
+          <div class="cabine-spinner" style="width: 18px; height: 18px; border-width: 2.5px;"></div>
+          <span style="font-size: 12px; font-weight: 700; color: #0284c7;">Estruturando com IA e enviando ao CRM...</span>
+        </div>
+
+        <div class="popup-orcamento-actions">
+          <button type="button" id="btn-fechar-cancelar-orcamento" class="cabine-btn-secondary flex-1">
+            Cancelar
+          </button>
+          <button type="button" id="btn-salvar-orc-fila" class="btn-lancar-submit flex-1">
+            🚀 Lançar Orçamento
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- 7. MODAL: CONFIRMAÇÃO DE OPORTUNIDADE CRIADA (ATENDI CRM) -->
+  <!-- ========================================================= -->
+  <div id="modal-sucesso-orcamento" class="modal-overlay modal-popup-center" style="display: none; z-index: 10050;">
+    <div class="modal-card popup-sucesso-box">
+      <div class="popup-sucesso-header">
+        <button type="button" class="btn-close-modal" id="btn-fechar-sucesso-orcamento" title="Fechar">✕</button>
+      </div>
+
+      <div class="popup-sucesso-body">
+        <div class="popup-sucesso-hero">
+          <div class="popup-sucesso-check-circle">✓</div>
+          <h3 class="popup-sucesso-title">Registrado com Sucesso</h3>
+          <p id="sucesso-orc-cliente" class="popup-sucesso-cliente">👤 Cliente</p>
+        </div>
+
+        <div class="popup-sucesso-card-detalhes">
+          <div class="popup-sucesso-linha">
+            <span class="popup-sucesso-label">📌 Título:</span>
+            <span id="sucesso-orc-titulo" class="popup-sucesso-val popup-sucesso-val-titulo">Cabine — Oportunidade</span>
+          </div>
+
+          <div class="popup-sucesso-linha">
+            <span class="popup-sucesso-label">💰 Valor:</span>
+            <span id="sucesso-orc-valor" class="popup-sucesso-val-destaque">A definir</span>
+          </div>
+
+          <div id="sucesso-orc-condicao-row" class="popup-sucesso-linha">
+            <span class="popup-sucesso-label">💳 Condição:</span>
+            <span id="sucesso-orc-condicao" class="popup-sucesso-val"></span>
+          </div>
+
+          <div class="popup-sucesso-linha">
+            <span class="popup-sucesso-label">📊 Funil:</span>
+            <span id="sucesso-orc-funil" class="popup-sucesso-badge-funil">Vendas</span>
+          </div>
+
+          <div class="popup-sucesso-linha">
+            <span class="popup-sucesso-label">🎯 Etapa CRM:</span>
+            <span id="sucesso-orc-etapa" class="popup-sucesso-badge-etapa">Orçamento Gerado</span>
+          </div>
+
+          <div class="popup-sucesso-linha">
+            <span class="popup-sucesso-label">🏢 Unidade:</span>
+            <span id="sucesso-orc-unidade" class="popup-sucesso-val">Unidade</span>
+          </div>
+
+          <div class="popup-sucesso-linha">
+            <span class="popup-sucesso-label">👩‍⚕️ Aplicadora:</span>
+            <span id="sucesso-orc-aplicadora" class="popup-sucesso-val">Aplicadora</span>
+          </div>
+
+          <div id="sucesso-orc-resumo-row" class="popup-sucesso-relato-box">
+            <span class="popup-sucesso-relato-label">📋 Resumo da Conversa (Observação CRM):</span>
+            <p id="sucesso-orc-resumo" class="popup-sucesso-relato-txt"></p>
+          </div>
+        </div>
+
+        <div class="popup-sucesso-footer">
+          <button type="button" id="btn-fechar-sucesso-ok" class="btn-lancar-submit w-100">
+            Concluir
+          </button>
+        </div>
       </div>
     </div>
   </div>

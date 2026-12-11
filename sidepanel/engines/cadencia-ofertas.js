@@ -184,10 +184,22 @@ export function consolidarPerfilClinicoCompleto(app, saldoServicos = [], histori
     });
   };
 
+  const ehNomeAreaValido = (nome) => {
+    const s = String(nome || "")
+      .replace(/\(.*?\)/g, "")
+      .replace(/\s*-\s*depila[cç][aã]o.*$/i, "")
+      .trim();
+    if (!s || s.length < 3) return false;
+    // Rejeita lixo de cadastro como "………….", "...", "---", "000"
+    if (!/[a-zA-ZÀ-ÿ]{2,}/.test(s)) return false;
+    if (/^(depila[cç][aã]o\s+a\s+laser|laser|outros?|n\/a|nenhum|teste)$/i.test(s)) return false;
+    return true;
+  };
+
   // 1. Processa saldovendaplano oficial (saldo de execução de serviços contratados)
   todosSaldos.forEach(s => {
     const nomeArea = s.servico || s.nome || s.nom_servico || "";
-    if (!nomeArea) return;
+    if (!ehNomeAreaValido(nomeArea)) return;
 
     const statusSaldo = classificarStatusPlano(s);
     if (statusSaldo === "cancelado") return;
@@ -252,6 +264,7 @@ export function consolidarPerfilClinicoCompleto(app, saldoServicos = [], histori
       : nomePlano.split(/\s*[\+\/]\s*|\s+e\s+/i).map(s => s.replace(/^\d+[\s\-\*]+/, '').replace(/\(.*?\)/g, "").trim()).filter(s => s.length >= 3);
 
     nomesAreasCombo.forEach(areaCombo => {
+      if (!ehNomeAreaValido(areaCombo)) return;
       // CENÁRIO PENDENTE: Orçamento apresentado aguardando fechamento / pagamento
       if (statusPlano === "pendente") {
         orcamentosPendentes.push({
@@ -318,14 +331,52 @@ export function consolidarPerfilClinicoCompleto(app, saldoServicos = [], histori
     }
   });
 
+  // 3.5. SANITIZAÇÃO CRUZADA: remove de pendentes e finalizados qualquer área que JÁ ESTÁ ATIVA hoje/atualmente!
+  // (Ex.: cliente tinha orçamento pendente de Axilas há 52 dias, mas depois fechou outro pacote de Axilas e está na 2/10 hoje)
+  const normalizarSemAcento = (txt) => String(txt || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\(.*?\)/g, "")
+    .replace(/\s*-\s*depilacao.*$/i, "")
+    .trim();
+
+  const idsAreasAtivas = new Set();
+  areasAtivasDetectadas.forEach(a => {
+    identificarAreas(a).forEach(id => idsAreasAtivas.add(id));
+  });
+
+  const areaJaEstaAtiva = (nomeArea) => {
+    const norm = normalizarSemAcento(nomeArea);
+    if (!norm) return false;
+    const ids = identificarAreas(nomeArea);
+    if (ids.length > 0 && ids.some(id => idsAreasAtivas.has(id))) return true;
+    return [...areasAtivasDetectadas].some(a => {
+      const aNorm = normalizarSemAcento(a);
+      if (!aNorm || aNorm.length < 3) return false;
+      return aNorm === norm || aNorm.includes(norm) || norm.includes(aNorm);
+    });
+  };
+
+  const orcamentosPendentesFiltrados = orcamentosPendentes.filter(o => !areaJaEstaAtiva(o.area));
+  orcamentosPendentes.length = 0;
+  orcamentosPendentes.push(...orcamentosPendentesFiltrados);
+
+  areasComOrcamentoPendente.clear();
+  orcamentosPendentes.forEach(o => registrarAreaNormalizada(o.area, areasComOrcamentoPendente));
+
+  const finalizadosFiltrados = pacotesFinalizadosOuVencidos.filter(f => !areaJaEstaAtiva(f.area));
+  pacotesFinalizadosOuVencidos.length = 0;
+  pacotesFinalizadosOuVencidos.push(...finalizadosFiltrados);
+
   // 4. CRUCIAL: Processa historicoLaser (parametro_laser do prontuário)
   // Áreas aplicadas no prontuário que não estão ativas hoje já foram concluídas pela cliente!
   const contagemPorAreaLaser = new Map();
   (Array.isArray(historicoLaser) ? historicoLaser : []).forEach(r => {
     const areaReg = String(r.area || r.nomeArea || r.servico || "").trim();
-    if (!areaReg) return;
+    if (!ehNomeAreaValido(areaReg)) return;
     const areaLimpa = areaReg.replace(/\(.*?\)/g, "").replace(/\s*-\s*depilação.*$/i, "").trim();
-    if (!areaLimpa) return;
+    if (!ehNomeAreaValido(areaLimpa)) return;
     contagemPorAreaLaser.set(areaLimpa, (contagemPorAreaLaser.get(areaLimpa) || 0) + 1);
   });
 

@@ -841,10 +841,120 @@ function retomarEscutaLiveCoach() {
   iniciarEscutaLiveCoach();
 }
 
-const LIVE_COACH_MIN_NOVOS_CHARS = 25;
-const LIVE_COACH_MIN_CHARS_GANCHO = 10; // Detecta respostas curtas como "Sim, gosto!" na etapa gancho
-const LIVE_COACH_COOLDOWN_MS = 10000;   // Máximo 1 chamada de IA a cada 10s
-const LIVE_COACH_DEBOUNCE_MS = 3500;    // Aguarda 3.5s de pausa na fala antes de chamar IA
+const LIVE_COACH_MIN_NOVOS_CHARS = 18;
+const LIVE_COACH_MIN_CHARS_GANCHO = 8;
+const LIVE_COACH_COOLDOWN_MS = 4500;   // Máximo 1 chamada de IA a cada 4.5s para casos fora do padrão
+const LIVE_COACH_DEBOUNCE_MS = 1200;   // Debounce rápido de 1.2s
+
+/**
+ * MOTOR INSTANTÂNEO (< 1s, 0ms de rede) PARA TRANSIÇÕES E OBJEÇÕES NA CABINE
+ * Reage imediatamente a respostas reais da cliente ("sim, gosto", "tá caro", "quanto fica?", "vou pensar")
+ * sem esperar 5-10 segundos por uma chamada de LLM!
+ */
+function detectarTransicaoInstantaneaAudio(trechoRecente) {
+  if (!liveCoachEstado.estrategia || !grupoAtivo) return false;
+  const txt = String(trechoRecente || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  if (txt.length < 3) return false;
+
+  const oferta = liveCoachEstado.ofertaAtiva || liveCoachEstado.estrategia.ofertaPrincipal || {};
+  const area = oferta.areaCurta || oferta.titulo || "essa área";
+  const isManutencao = liveCoachEstado.estrategia.faseCiclo === "manutencao_reta_final";
+  const etapa = liveCoachEstado.etapaAtual || "gancho";
+
+  // Ignora quando é a própria aplicadora lendo a pergunta de abertura em voz alta
+  if (/\b(voce gosta de usar|voce esta achando|o que voce esta|quer garantir a manutencao|faz sentido pra voce)\b/.test(txt)) {
+    return false;
+  }
+
+  // 1. OBJEÇÕES (qualquer etapa -> resposta imediata do Playbook oficial em 0ms!)
+  const falouPreco = /\b(caro|puxado|pesado|sem dinheiro|apertad[ao]|sem limite)\b/.test(txt) ||
+    (etapa === "objecao_nao_posso" && /\b(valor|parcela|cartao|limite|preco)\b/.test(txt));
+  if (falouPreco) {
+    if (liveCoachEstado.etapaAtual === "objecao_preco") return false;
+    liveCoachEstado.etapaAtual = "objecao_preco";
+    liveCoachEstado.modo = "objecao";
+    liveCoachEstado.falaAtual = `Entendo! Pra cliente da casa temos facilidade no crédito, débito, Pix ou até recorrente sem travar limite — quer só ver na recepção?`;
+    renderizarLiveCoachCabine();
+    return true;
+  }
+
+  if (etapa === "objecao_nao_posso" && /\b(data|dia|receber|salario|mes que vem|semana que vem|pagar depois)\b/.test(txt)) {
+    liveCoachEstado.etapaAtual = "fechamento_recepcao";
+    liveCoachEstado.modo = "fechamento";
+    liveCoachEstado.falaAtual = `Tranquilo! Deixo o orçamento pronto na recepção pra combinar a melhor data pra você na saída, pode ser?`;
+    renderizarLiveCoachCabine();
+    return true;
+  }
+
+  if (/\b(nao posso|nao da|nao consigo|nao tenho como|agora nao da|hoje nao da|hoje nao posso|nao vou poder|nao vou conseguir)\b/.test(txt)) {
+    if (liveCoachEstado.etapaAtual === "objecao_nao_posso") return false;
+    liveCoachEstado.etapaAtual = "objecao_nao_posso";
+    liveCoachEstado.modo = "objecao";
+    const nomeCli = String(grupoAtivo.clienteNome || "").trim().split(/\s+/)[0];
+    const nomeFmt = nomeCli ? nomeCli.charAt(0).toUpperCase() + nomeCli.slice(1).toLowerCase() : "";
+    liveCoachEstado.falaAtual = `Entendo${nomeFmt ? `, ${nomeFmt}` : ""}! O que pesa mais hoje pra você: o valor da parcela ou a data de pagamento?`;
+    renderizarLiveCoachCabine();
+    return true;
+  }
+
+  if (/\b(vou pensar|pensar|marido|esposo|ver em casa|depois eu vejo|agora nao|outro dia)\b/.test(txt)) {
+    if (liveCoachEstado.etapaAtual === "objecao_pensar") return false;
+    liveCoachEstado.etapaAtual = "objecao_pensar";
+    liveCoachEstado.modo = "objecao";
+    liveCoachEstado.falaAtual = `Claro, super tranquilo! Deixo o valor anotadinho na recepção sem compromisso só pra você conversar em casa, pode ser?`;
+    renderizarLiveCoachCabine();
+    return true;
+  }
+
+  if (/\b(sem tempo|corrido|correria|nao tenho tempo)\b/.test(txt)) {
+    if (liveCoachEstado.etapaAtual === "objecao_tempo") return false;
+    liveCoachEstado.etapaAtual = "objecao_tempo";
+    liveCoachEstado.modo = "objecao";
+    liveCoachEstado.falaAtual = `Como você já vem todo mês, fazer junto leva só alguns minutinhos extras na mesma vinda — quer ver como fica na recepção?`;
+    renderizarLiveCoachCabine();
+    return true;
+  }
+
+  if (isManutencao && /\b(definitivo|nao volta|pra sempre|para sempre|achei que nao)\b/.test(txt)) {
+    if (liveCoachEstado.etapaAtual === "objecao_definitivo") return false;
+    liveCoachEstado.etapaAtual = "objecao_definitivo";
+    liveCoachEstado.modo = "objecao";
+    liveCoachEstado.falaAtual = `O laser reduz de 80% a 90%, mas por hormônios alguns fiozinhos podem voltar — a manutenção segura esse resultado!`;
+    renderizarLiveCoachCabine();
+    return true;
+  }
+
+  // 2. AVANÇO RÁPIDO: GANCHO -> APROFUNDAMENTO (resposta positiva da cliente)
+  if (etapa === "gancho") {
+    const respondeuPositivo = /\b(sim|gosto|amo|adoro|otimo|muito bom|maravilhoso|excelente|perfeito|uso muito|com certeza|demais|lindo|lisinho|quase nao nasce|adorando|amando|bom demais|claro)\b/.test(txt);
+    if (respondeuPositivo) {
+      liveCoachEstado.etapaAtual = "aprofundamento";
+      liveCoachEstado.modo = "roteiro";
+      liveCoachEstado.falaAtual = isManutencao
+        ? `Que ótimo! Pra segurar esse resultado sem voltar pelos por hormônio, temos a manutenção de 5 sessões — faz sentido pra você?`
+        : `Então você pode fazer ${area} também — já fazemos tudo junto quando você vier!`;
+      renderizarLiveCoachCabine();
+      return true;
+    }
+  }
+
+  // 3. AVANÇO RÁPIDO: APROFUNDAMENTO -> FECHAMENTO NA RECEPÇÃO (interesse / perguntou valor)
+  if (etapa === "aprofundamento" || etapa === "gancho") {
+    const pediuValorOuFechou = /\b(quanto|valor|preco|custa|faz sentido|quero|pode ser|vamos|como funciona|gostaria|tenho interesse|me mostra|simula)\b/.test(txt);
+    if (pediuValorOuFechou) {
+      liveCoachEstado.etapaAtual = "fechamento_recepcao";
+      liveCoachEstado.modo = "fechamento";
+      liveCoachEstado.falaAtual = `Vou deixar a condição especial de cliente da casa separada na recepção pra você olhar na saída, pode ser?`;
+      renderizarLiveCoachCabine();
+      return true;
+    }
+  }
+
+  return false;
+}
 
 async function processarTranscricaoLiveCoachIa() {
   if (!grupoAtivo || !liveCoachEstado.roteiro || liveCoachAudio.analisandoIa) return;
@@ -936,6 +1046,7 @@ function iniciarEscutaLiveCoach() {
     if (!liveCoachAudio.ativo || liveCoachAudio.pausadoPeloModal) return;
     liveCoachAudio.errosConsecutivos = 0;
     let houveFinal = false;
+    let trechoParcial = "";
 
     for (let i = event.resultIndex; i < event.results.length; i++) {
       const item = event.results[i];
@@ -945,10 +1056,25 @@ function iniciarEscutaLiveCoach() {
         liveCoachAudio.transcricaoFinal = `${liveCoachAudio.transcricaoFinal} ${txt}`.trim().slice(-2400);
         liveCoachAudio.transcricaoCompleta = `${liveCoachAudio.transcricaoCompleta} ${txt}`.trim();
         liveCoachAudio.charsNovosDesdeUltimaAnalise += txt.length;
+        trechoParcial += ` ${txt}`;
         houveFinal = true;
+      } else {
+        trechoParcial += ` ${txt}`;
       }
     }
 
+    // 1. REAÇÃO INSTANTÂNEA (< 1s, 0ms de rede) direto na fala parcial/final!
+    if (trechoParcial.trim()) {
+      const mudouInstantaneo = detectarTransicaoInstantaneaAudio(trechoParcial);
+      if (mudouInstantaneo) {
+        clearTimeout(liveCoachAudio.timerDebounce);
+        liveCoachAudio.charsNovosDesdeUltimaAnalise = 0;
+        liveCoachAudio.ultimaAnaliseMs = Date.now();
+        return;
+      }
+    }
+
+    // 2. Fallback para IA (casos fora do padrão, ex.: recusa de área -> Plano B, dúvidas específicas)
     if (houveFinal) {
       clearTimeout(liveCoachAudio.timerDebounce);
       const tempoDesdeUltima = Date.now() - liveCoachAudio.ultimaAnaliseMs;
@@ -1211,7 +1337,7 @@ function renderizarLiveCoachCabine() {
     const tipo = ofertaAtiva.tipoFase || "expansao";
     elFasePill.className = `cab-coach-fase-pill fase-${tipo}`;
     elFasePill.textContent = isObjecao
-      ? `🛡️ Contorno • ${ofertaAtiva.titulo || "Objeção"}`
+      ? `🛡️ Contorno de Objeção`
       : (ofertaAtiva.fasePill || ofertaAtiva.titulo || "Oferta de Revenda");
   }
 

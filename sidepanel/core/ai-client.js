@@ -631,3 +631,248 @@ Escreva a dica curta de o que ofertar hoje:`;
     .replace(/\s+/g, " ")
     .trim();
 }
+
+/**
+ * Filtra o catálogo oficial do AtendiAi removendo combos/serviços que contenham
+ * áreas que a cliente JÁ possui ativas (evita sugerir "Meia Perna + Virilha" para quem já faz Virilha).
+ */
+function filtrarCatalogoParaCliente(servicosAtivos = [], areasAtivasCliente = []) {
+  const norm = (s) => String(s || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\(.*?\)/g, "")
+    .replace(/\s*-\s*depilacao.*$/i, "")
+    .replace(/\bexceto\s+anal\b/gi, "")
+    .trim();
+
+  const ativasNorm = (areasAtivasCliente || []).map(norm).filter(a => a.length >= 3);
+  if (ativasNorm.length === 0) return servicosAtivos || [];
+
+  return (servicosAtivos || []).filter(s => {
+    const areasItem = (Array.isArray(s.areas) && s.areas.length > 0 ? s.areas : [s.nome])
+      .map(norm)
+      .filter(a => a.length >= 3);
+    // Se QUALQUER área do combo já está ativa na cliente, descarta esse combo
+    const temConflito = areasItem.some(aItem =>
+      ativasNorm.some(aAtiva => aItem === aAtiva || aItem.includes(aAtiva) || aAtiva.includes(aItem))
+    );
+    return !temConflito;
+  });
+}
+
+/**
+ * Validação anti-alucinação para falas da Cabine (protege contra modelos gratuitos inventando nomes, datas ou "12 sessões")
+ */
+export function falaCabineEhSegura(fala, clienteNome = "") {
+  const txt = String(fala || "").trim();
+  if (!txt || txt.length < 25 || txt.length > 320) return false;
+  if (/\bmaster\b/i.test(txt)) return false;
+  if (/\b12\s*sess[oõ]es\b/i.test(txt)) return false;
+  if (/(liberou|liberar)\s+(uma\s+)?vaga|vaga\s+incr[ií]vel|para\s+o\s+dia\s+\d{1,2}/i.test(txt)) return false;
+  const primeiroNomeCli = String(clienteNome || "").trim().split(/\s+/)[0].toLowerCase();
+  const palavrasPermitidas = new Set([
+    primeiroNomeCli,
+    "pix", "black", "pos", "pós", "laser", "day", "micro", "peel", "ultra", "fiber", "diodo",
+    "virilha", "perianal", "axilas", "axila", "meia", "perna", "pernas", "coxa", "coxas",
+    "gluteos", "glúteos", "gluteo", "glúteo", "buco", "buço", "linha", "alba", "bracos", "braços",
+    "antebraco", "antebraço", "costas", "barriga", "lombar", "rosto", "queixo", "barba", "abdomen",
+    "abdômen", "torax", "tórax", "peito", "pescoco", "pescoço", "nuca", "ombros", "joelho",
+    "mao", "mão", "maos", "mãos", "dedos", "perineo", "períneo", "intimo", "íntimo",
+    "clareamento", "rejuvenescimento", "manutencao", "manutenção",
+    "completa", "completo", "verao", "verão", "estetica", "estética", "credito", "crédito", "debito", "débito"
+  ]);
+  const matchPessoa = txt.match(/\b(?:a|o|com\s+a|com\s+o|da|do)\s+([A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-záéíóúâêôãõç]{2,})\b/g) || [];
+  for (const trecho of matchPessoa) {
+    const palavra = trecho.split(/\s+/).pop().toLowerCase();
+    if (!palavrasPermitidas.has(palavra)) {
+      console.warn(`[LiveCoach Guard] Bloqueado possível nome inventado na fala: "${trecho}"`);
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * LIVE SALES COACH DA CABINE (REVENDA PRESENCIAL)
+ * Cruza o perfil 360° da cliente no Belle com a Base Oficial + Catálogo + Estratégia do AtendiAi MCP.
+ * Retorna uma trilha de 4 passos prontos para a aplicadora apenas bater o olho e executar.
+ */
+export async function gerarRoteiroLiveCoachCabineIa({
+  clienteNome = "Cliente",
+  sexo = null,
+  resumoAreasHoje = "",
+  estrategia = null,
+  contextoAtendi = null,
+  forcar = false
+} = {}) {
+  const rawNomeCli = String(clienteNome || "Cliente").trim().split(/\s+/)[0];
+  const primeiroNomeCliente = rawNomeCli ? rawNomeCli.charAt(0).toUpperCase() + rawNomeCli.slice(1).toLowerCase() : "Cliente";
+
+  const faseCiclo = estrategia?.faseCiclo || "semente_inicio";
+  const ofertaAlvo = estrategia?.ofertaPrincipal || {
+    titulo: "Nova Área: Meia Perna",
+    tipoFase: "expansao",
+    fasePill: "Nova Área • Meia Perna",
+    areaCurta: "Meia Perna"
+  };
+
+  const instrucaoPorFase = {
+    resgate: `FASE: RESGATE DE ORÇAMENTO EM ABERTO.
+- A cliente já demonstrou interesse em ${ofertaAlvo.areaCurta} antes.
+- Escreva 1 gancho leve no presente ("enquanto a gente começa sua sessão de hoje...") perguntando se ficou alguma dúvida sobre a proposta de ${ofertaAlvo.areaCurta} para a recepção ajudar na saída.`,
+    manutencao_reta_final: `FASE: RETA FINAL (8ª a 10ª SESSÃO) OU ÁREA CONCLUÍDA — TÉCNICA DE VENDAS CONSULTIVA.
+- REGRA DE OURO: NUNCA oferte o plano de manutenção logo na 1ª frase! Primeiro ENTENDA e faça a cliente verbalizar que está gostando do resultado.
+- Escreva 1 pergunta curta e acolhedora perguntando o que ela está achando do resultado até aqui (ex.: "${primeiroNomeCliente}, estamos chegando no final do seu pacote — o que você está achando do resultado até aqui?").
+- Só na próxima etapa (depois que ela responder no áudio) vamos falar da manutenção de 5 sessões!`,
+    cross_sell_meio: `FASE: MEIO DO TRATAMENTO (4ª a 7ª SESSÃO) — CROSS-SELL NATURAL.
+- A cliente já faz outras áreas, mas ainda não faz ${ofertaAlvo.areaCurta}.
+- Comece com 1 pergunta leve de rotina/estilo de vida ligada a ${ofertaAlvo.areaCurta} (ex.: Meia Perna/Coxa -> "você gosta de usar muito shorts ou ir à praia?"; Axilas/Braços -> "você usa bastante regata no dia a dia?"; Glúteos -> "você curte bastante praia ou piscina?") — SEM falar de preço ainda!`,
+    semente_inicio: `FASE: INÍCIO DO PACOTE (1ª a 3ª SESSÃO) — SEMENTE LEVE DE NOVA ÁREA.
+- A cliente já faz outras áreas hoje, mas ainda não faz ${ofertaAlvo.areaCurta}.
+- Comece com 1 pergunta super leve e natural de rotina/estilo de vida ligada a ${ofertaAlvo.areaCurta} (ex.: Meia Perna/Coxa -> "${primeiroNomeCliente}, você gosta de usar muito shorts ou ir à praia?"; Axilas/Braços -> "${primeiroNomeCliente}, você usa bastante regata no dia a dia?") — SEM parecer vendedora e SEM preço!`
+  }[faseCiclo] || "";
+
+  const systemPrompt = `Você escreve EXATAMENTE a primeira frase que a aplicadora de depilação a laser vai FALAR EM VOZ ALTA para a cliente ${primeiroNomeCliente} no início da sessão na cabine.
+
+PAPEL DA APLICADORA (REGRA DE OURO):
+- A aplicadora é a autoridade clínica cuidando da pele — ela NÃO negocia maquininha nem joga preço seco na abertura!
+- A sessão está COMEÇANDO AGORA (use SEMPRE tempo verbal no PRESENTE: "enquanto a gente faz...", "aproveitando sua sessão de hoje..."). PROIBIDO falar no passado ("vi que você fez hoje").
+
+${instrucaoPorFase}
+
+REGRAS ABSOLUTAS:
+1. Fale DIRETAMENTE com ${primeiroNomeCliente}. NUNCA fale com a aplicadora, NUNCA diga "Master" ou "Consultora".
+2. A oferta JÁ FOI DECIDIDA pelo sistema: fale EXCLUSIVAMENTE sobre "${ofertaAlvo.areaCurta}" (${ofertaAlvo.titulo}). NÃO troque de área!
+3. ULTRA CURTA E OBJETIVA: apenas 1 frase direta (máximo 12 a 20 palavras, até 110 caracteres), ortografia perfeita, terminando com 1 pergunta leve.
+   - Ex. Manutenção (Passo 1 — entender resultado primeiro, SEM ofertar ainda): "${primeiroNomeCliente}, estamos chegando no final do seu pacote — o que você está achando do resultado até aqui?"
+   - Ex. Nova área (Passo 1 — pergunta de rotina, SEM ofertar ainda): "${primeiroNomeCliente}, você gosta de usar bastante shorts ou ir à praia?"
+4. PROIBIDO INVENTAR FATOS: único nome próprio permitido é "${primeiroNomeCliente}"; nunca invente datas, "vaga liberada" ou "12 sessões".
+5. Ética: ${contextoAtendi?.eticaProibicoes ? contextoAtendi.eticaProibicoes : "Nunca prometer 'para sempre' ou '100% seguro'."}
+
+Responda ESTRITAMENTE em JSON puro:
+{
+  "fala": "Frase exata no tempo presente para a aplicadora falar diretamente para ${primeiroNomeCliente}"
+}`;
+
+  const prompt = `CLIENTE: ${primeiroNomeCliente} (${sexo === "M" ? "Masculino" : "Feminino"})
+ÁREAS SENDO TRATADAS HOJE: ${resumoAreasHoje || "Depilação a Laser"}
+OFERTA DEFINIDA PARA ESTA SESSÃO: ${ofertaAlvo.titulo} (${ofertaAlvo.fasePill})
+
+Escreva agora apenas o JSON com a fala natural de abertura:`;
+
+  const cacheKey = `live_coach_cabine_v11|${clienteNome}|${faseCiclo}|${ofertaAlvo.titulo}|${resumoAreasHoje}${forcar ? `|r${Date.now()}` : ""}`;
+
+  const respostaBruta = await chamarIaOpenRouter({
+    systemPrompt,
+    prompt,
+    temperature: 0.25,
+    maxTokens: 220,
+    cacheKeyOverride: cacheKey,
+    responseFormat: { type: "json_object" }
+  });
+
+  const jsonLimpo = String(respostaBruta || "").replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/```$/i, "").trim();
+  const parsed = JSON.parse(jsonLimpo);
+  if (!parsed?.fala) {
+    throw new Error("Resposta incompleta do Live Coach IA");
+  }
+  return {
+    ofertaPrincipal: ofertaAlvo,
+    fala: String(parsed.fala).trim(),
+    planosB: estrategia?.planosB || []
+  };
+}
+
+/**
+ * ATUALIZAÇÃO AO VIVO DO LIVE SALES COACH PELO ÁUDIO DA CABINE (100% HANDS-FREE COM MEMÓRIA CONTÍNUA)
+ * Recebe a fala anterior na tela + etapa atual + transcrição ao vivo + Playbook do AtendiAi MCP
+ * para manter o fio exato da conversa sem perder contexto nem repetir abertura.
+ */
+export async function atualizarLiveCoachPeloAudioIa({
+  clienteNome = "Cliente",
+  transcricaoRecente = "",
+  falaAnteriorNaTela = "",
+  etapaAtual = "gancho",
+  estrategia = null,
+  ofertaAtual = null,
+  contextoAtendi = null
+} = {}) {
+  const rawNomeCli = String(clienteNome || "Cliente").trim().split(/\s+/)[0];
+  const primeiroNomeCliente = rawNomeCli ? rawNomeCli.charAt(0).toUpperCase() + rawNomeCli.slice(1).toLowerCase() : "Cliente";
+
+  const faseCiclo = estrategia?.faseCiclo || "semente_inicio";
+  const planosBTxt = (estrategia?.planosB || []).map(p => `- ${p.titulo} (${p.fasePill})`).join("\n") || "- Nenhum";
+  const servicosCompativeis = filtrarCatalogoParaCliente(
+    contextoAtendi?.servicosAtivos || [],
+    estrategia?.areasProibidas || []
+  );
+  const servicosCatalogoTxt = servicosCompativeis
+    .slice(0, 5)
+    .map(s => `- ${s.nome} (${s.sessoes || 10} sessões): ${s.parcelamento || "condição especial"}${s.brinde ? ` | Brinde: ${s.brinde}` : ""}`)
+    .join("\n");
+
+  const systemPrompt = `Você é o Live Sales Coach acompanhando AO VIVO uma sessão na cabine de depilação a laser.
+Você sabe exatamente qual frase já está na tela da aplicadora e qual etapa da condução ela está agora ("gancho" -> "aprofundamento" -> "fechamento_recepcao").
+
+SUA MISSÃO COM BASE NO ÁUDIO RECENTE:
+1. Se o áudio for apenas conversa rotineira/pessoal da sessão ("tá gelado", "vira de lado", assunto pessoal) e a cliente ainda NÃO reagiu à oferta, devolva "alterar": false para manter a tela estável!
+2. Se a aplicadora já fez o gancho e a cliente respondeu positivamente ("sim", "gosto", "estou amando", "resultado ótimo", "quase não nasce pelo"):
+   - Em "gancho" -> avance para "aprofundamento" fazendo a ponte natural para ${ofertaAtual?.areaCurta || ofertaAtual?.titulo}:
+     • Se for manutenção: "Que ótimo! Pra segurar esse resultado sem voltar pelos por hormônio, temos a manutenção de 5 sessões — faz sentido pra você?"
+     • Se for nova área: "Então você pode fazer ${ofertaAtual?.areaCurta || "essa área"} também — já fazemos tudo junto quando você vier!"
+   - Em "aprofundamento" -> avance para "fechamento_recepcao" ("Vou deixar a condição especial separada na recepção pra você olhar na saída, pode ser?").
+3. Se a cliente deu OBJEÇÃO ("tá caro", "acabei de fechar", "vou pensar", "falar com marido", "sem limite", "sem tempo", "achei que era definitivo"):
+   - Marque modo="objecao", use o PLAYBOOK OFICIAL abaixo (Acolher -> Validar -> Responder -> Redirecionar sem pressão para a recepção).
+   - Só cite parcelamento/recorrente (máx. 10x sem bloquear limite) se a cliente trouxer objeção de preço/limite! Crédito, débito e Pix sempre vêm primeiro.
+4. Se a cliente RECUSOU claramente a oferta atual, troque para uma opção da lista "PLANOS B PERMITIDOS" (nunca escolha área que ela já faz hoje!).
+
+REGRAS ABSOLUTAS:
+- A "fala" é SEMPRE dita diretamente para ${primeiroNomeCliente} no tempo presente: ULTRA CURTA e objetiva (1 frase direta, máximo 15 a 24 palavras, até 125 caracteres).
+- NUNCA repita a mesma frase que já está na tela!
+- NUNCA diga "Master", "Consultora", nomes inventados de terceiros, datas inventadas ou "12 sessões" (pacote novo = 10 sessões; manutenção = 5 sessões).
+
+Responda ESTRITAMENTE em JSON puro:
+{
+  "alterar": true,
+  "etapa": "gancho | aprofundamento | fechamento_recepcao | objecao",
+  "modo": "roteiro | objecao | fechamento",
+  "ofertaTitulo": "Nome da oferta ativa (ou Plano B se trocou)",
+  "tipoFase": "pendente | renovacao | expansao | cortesia",
+  "fasePill": "Manutenção • Barriga | Nova Área • Meia Perna",
+  "fala": "Próxima frase exata para a aplicadora falar diretamente para ${primeiroNomeCliente}"
+}`;
+
+  const prompt = `CLIENTE: ${primeiroNomeCliente} (Fase do ciclo: ${faseCiclo})
+OFERTA ATUAL NA TELA: ${ofertaAtual?.titulo || "Oferta de revenda"} (${ofertaAtual?.fasePill || ""})
+ETAPA ATUAL: ${etapaAtual}
+FALA QUE JÁ ESTÁ NA TELA AGORA: "${falaAnteriorNaTela}"
+
+PLANOS B PERMITIDOS (SÓ SE ELA RECUSAR A OFERTA ATUAL):
+${planosBTxt}
+
+CATÁLOGO COMPATÍVEL (SÓ CITAR PREÇO SE ELA PERGUNTAR VALOR/OBJEÇÃO):
+${servicosCatalogoTxt || "- Condição especial cliente da casa na recepção"}
+
+${contextoAtendi?.regrasPagamento ? `REGRAS DE PAGAMENTO: ${contextoAtendi.regrasPagamento}` : ""}
+${contextoAtendi?.playbookObjecoes ? `PLAYBOOK OFICIAL DE OBJEÇÕES:\n${contextoAtendi.playbookObjecoes.slice(0, 3200)}` : ""}
+
+TRANSCRIÇÃO AO VIVO DA CABINE (mais recente no final):
+"""
+${String(transcricaoRecente || "").slice(-1200)}
+"""
+
+Responda em JSON agora:`;
+
+  const respostaBruta = await chamarIaOpenRouter({
+    systemPrompt,
+    prompt,
+    temperature: 0.2,
+    maxTokens: 280,
+    cacheKeyOverride: `live_audio_cabine_${Date.now()}`,
+    responseFormat: { type: "json_object" }
+  });
+
+  const jsonLimpo = String(respostaBruta || "").replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/```$/i, "").trim();
+  return JSON.parse(jsonLimpo);
+}

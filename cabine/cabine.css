@@ -3326,12 +3326,19 @@ html, body {
   gap: 8px;
   font-size: 12.5px;
   font-weight: 700;
-  color: #94A3B8;
-  padding: 5px 12px;
+  color: #64748B;
+  padding: 6px 14px;
   border-radius: 999px;
   background: #F8FAFC;
-  border: 1px solid #E2E8F0;
-  transition: all 0.2s ease;
+  border: 1.5px solid #E2E8F0;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.cab-session-step-item:hover {
+  border-color: #F59E0B;
+  color: #78350F;
+  background: #FFFBEB;
 }
 
 .cab-session-step-item.active {
@@ -3452,6 +3459,25 @@ html, body {
   font-weight: 600;
   color: #475569;
   line-height: 1.35;
+}
+
+.cab-btn-confirmar-area {
+  width: 100%;
+  background: linear-gradient(135deg, #16A34A 0%, #15803D 100%);
+  color: #FFFFFF;
+  border: none;
+  border-radius: 9px;
+  padding: 9px 14px;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(22, 163, 74, 0.25);
+  transition: all 0.15s ease;
+}
+
+.cab-btn-confirmar-area:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
 }
 
 .cab-coach-min-speech {

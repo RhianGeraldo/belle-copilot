@@ -196,17 +196,17 @@
             </div>
           </div>
 
-          <!-- BARRA DE ETAPAS DO ATENDIMENTO (1. IA Ao Vivo -> 2. Parâmetros do Laser) -->
-          <div class="cab-session-steps-bar" id="cab-session-steps-bar">
-            <div class="cab-session-step-item active" id="cab-step-ind-1">
+          <!-- BARRA DE ABAS CLICÁVEIS (1. IA Ao Vivo & Orçamento | 2. Parâmetros do Laser) -->
+          <div class="cab-session-steps-bar" id="cab-session-steps-bar" role="tablist">
+            <button type="button" class="cab-session-step-item active" id="cab-step-ind-1" data-cab-aba="ia" role="tab">
               <span class="cab-session-step-num">1</span>
               <span>IA Ao Vivo & Orçamento</span>
-            </div>
+            </button>
             <div class="cab-session-step-arrow">➜</div>
-            <div class="cab-session-step-item" id="cab-step-ind-2">
+            <button type="button" class="cab-session-step-item" id="cab-step-ind-2" data-cab-aba="params" role="tab">
               <span class="cab-session-step-num">2</span>
               <span>Parâmetros do Laser</span>
-            </div>
+            </button>
           </div>
 
           <!-- B) CORPO COM SCROLL INTERNO: ETAPA 1 (IA AO VIVO) -> ETAPA 2 (PARÂMETROS) -->

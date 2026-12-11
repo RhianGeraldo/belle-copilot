@@ -685,35 +685,42 @@ function persistirOrcamentoLancadoCabine(chaveGrupo) {
   } catch (e) {}
 }
 
+let abaAtendimentoAtiva = "ia"; // "ia" | "params"
+
+function definirAbaAtendimentoCabine(aba) {
+  abaAtendimentoAtiva = aba === "params" ? "params" : "ia";
+  atualizarEstadoBotaoFinalizarCabine();
+}
+
 function atualizarEstadoBotaoFinalizarCabine() {
   const jaLancou = Boolean(grupoAtivo && gruposComOrcamentoLancado.has(grupoAtivo.key));
   const isAvaliacao = Boolean(grupoAtivo?.isAvaliacao);
+  const abaAtual = isAvaliacao ? "ia" : abaAtendimentoAtiva;
 
-  // Barra de etapas (1. IA Ao Vivo & Orçamento -> 2. Parâmetros do Laser)
+  // Barra de abas clicáveis (1. IA Ao Vivo & Orçamento | 2. Parâmetros do Laser)
   const elStepsBar = document.getElementById("cab-session-steps-bar");
   const elStep1 = document.getElementById("cab-step-ind-1");
   const elStep2 = document.getElementById("cab-step-ind-2");
   if (elStepsBar) elStepsBar.style.display = isAvaliacao ? "none" : "flex";
   if (elStep1) {
-    elStep1.classList.toggle("active", !jaLancou);
-    elStep1.classList.toggle("done", jaLancou);
+    elStep1.classList.toggle("active", abaAtual === "ia");
+    elStep1.classList.toggle("done", jaLancou && abaAtual !== "ia");
     const n1 = elStep1.querySelector(".cab-session-step-num");
     if (n1) n1.textContent = jaLancou ? "✓" : "1";
   }
   if (elStep2) {
-    elStep2.classList.toggle("active", jaLancou);
+    elStep2.classList.toggle("active", abaAtual === "params");
     elStep2.classList.remove("done");
   }
 
-  // ETAPA 1: Mostra somente IA Ao Vivo (+ Áreas de Hoje) e oculta Parâmetros + Finalizar
-  // ETAPA 2: Oculta IA Ao Vivo e mostra Parâmetros de Hoje + Finalizar
+  // Exibe a aba selecionada (Parâmetros sempre acessível ao clicar na aba 2!)
   if (elAtendCardOfertas) {
-    elAtendCardOfertas.style.display = (!isAvaliacao && !jaLancou) ? "flex" : "none";
+    elAtendCardOfertas.style.display = (!isAvaliacao && abaAtual === "ia") ? "flex" : "none";
   }
 
   const elSecParams = document.getElementById("cab-section-params");
   if (elSecParams) {
-    elSecParams.style.display = (!isAvaliacao && jaLancou) ? "flex" : "none";
+    elSecParams.style.display = (!isAvaliacao && abaAtual === "params") ? "flex" : "none";
   }
 
   if (elBtnLancarOrcamentoFooter) {
@@ -723,10 +730,16 @@ function atualizarEstadoBotaoFinalizarCabine() {
       : "🎙️ Lançar Orçamento";
   }
 
+  // Finalizar sempre visível; se tentar finalizar sem orçamento, abre o modal de lançar orçamento
   if (elBtnFinalizar && !finalizando) {
-    elBtnFinalizar.style.display = jaLancou ? "inline-flex" : "none";
-    elBtnFinalizar.classList.remove("is-bloqueado-orcamento");
-    elBtnFinalizar.textContent = "✅ Finalizar Atendimento";
+    elBtnFinalizar.style.display = "inline-flex";
+    elBtnFinalizar.classList.toggle("is-bloqueado-orcamento", !jaLancou);
+    elBtnFinalizar.textContent = jaLancou
+      ? "✅ Finalizar Atendimento"
+      : "🔒 Finalizar Atendimento";
+    elBtnFinalizar.title = jaLancou
+      ? "Finalizar atendimento e liberar cabine"
+      : "Obrigatório lançar orçamento — clique para abrir o lançamento";
   }
 }
 
@@ -742,6 +755,7 @@ window.addEventListener("belle:orcamento-lancado", (evt) => {
   });
   persistirOrcamentoLancadoCabine(grupoAtivo.key);
   pararEscutaLiveCoach();
+  abaAtendimentoAtiva = "params";
   atualizarEstadoBotaoFinalizarCabine();
   if (elAtendStatusSalvar && elAtendStatusSalvar.classList.contains("status-error")) {
     elAtendStatusSalvar.style.display = "none";
@@ -1365,7 +1379,7 @@ async function atualizarOfertasCabine(forcarIa = false) {
     return;
   }
 
-  elAtendCardOfertas.style.display = "flex";
+  elAtendCardOfertas.style.display = (abaAtendimentoAtiva === "ia") ? "flex" : "none";
   const chaveMomento = grupoAtivo.key;
 
   const appContexto = {
@@ -1477,6 +1491,7 @@ async function iniciarAtendimentoGrupo(grupo) {
   }
 
   iniciarCronometroCabine(grupo.metaMin);
+  abaAtendimentoAtiva = gruposComOrcamentoLancado.has(grupo.key) ? "params" : "ia";
   atualizarEstadoBotaoFinalizarCabine();
 
   // Renderiza saldos iniciais e formulários imediatamente (0ms)
@@ -1838,8 +1853,9 @@ function salvarRascunhoCabine() {
       disparosNum: sub.querySelector(".cab-param-disparos")?.value || "200"
     }));
 
+    const confirmado = card.getAttribute("data-confirmado") === "true";
     const chave = `${sCod}_${normalizarAreaSemCodigo(sNome)}_${idx}`;
-    mapaAreas.set(chave, { status, obsGeral, skipObs, remover, subzonas });
+    mapaAreas.set(chave, { status, obsGeral, skipObs, remover, confirmado, subzonas });
   });
 
   rascunhoCabinePorGrupo.set(grupoAtivo.key, mapaAreas);
@@ -1871,10 +1887,12 @@ function atualizarResumoHeaderCard(card) {
 
   const subItems = Array.from(card.querySelectorAll(".cab-subzona-item"));
   const todasComEnergia = subItems.length > 0 && subItems.every(s => parseFloat(s.querySelector(".cab-param-energia")?.value) > 0);
+  const isConfirmado = card.getAttribute("data-confirmado") === "true";
+  const estaOk = todasComEnergia && isConfirmado;
 
   if (indexBadge) {
-    indexBadge.className = `cab-param-index-badge ${todasComEnergia ? "is-ok" : ""}`;
-    indexBadge.textContent = todasComEnergia ? "✓" : String(idxNum);
+    indexBadge.className = `cab-param-index-badge ${estaOk ? "is-ok" : ""}`;
+    indexBadge.textContent = estaOk ? "✓" : String(idxNum);
   }
 
   if (summaryEl) {
@@ -1884,22 +1902,29 @@ function atualizarResumoHeaderCard(card) {
         const en = s.querySelector(".cab-param-energia")?.value?.trim();
         return `${rot}: <strong>${en ? `${en}J` : "--"}</strong>`;
       });
-      summaryEl.innerHTML = partes.join(" • ");
+      summaryEl.innerHTML = (!isConfirmado && todasComEnergia ? "Última: " : "") + partes.join(" • ");
     } else if (subItems[0]) {
       const en = subItems[0].querySelector(".cab-param-energia")?.value?.trim();
       const fot = subItems[0].querySelector(".cab-param-fototipo")?.value || "IV";
       const mod = subItems[0].querySelector(".cab-param-modo")?.value || "HR";
       const disp = subItems[0].querySelector(".cab-param-disparos")?.value || "200";
-      summaryEl.innerHTML = en
-        ? `⚡ <strong>${en}J</strong> • Fototipo ${fot} • ${mod} • ${disp} disp.`
-        : `Aguardando definir energia (J) • Fototipo ${fot} • ${mod}`;
+      if (en && isConfirmado) {
+        summaryEl.innerHTML = `⚡ <strong>${en}J</strong> • Fototipo ${fot} • ${mod} • ${disp} disp.`;
+      } else if (en) {
+        summaryEl.innerHTML = `Última sessão: ⚡ <strong>${en}J</strong> • Fototipo ${fot} • clique para revisar`;
+      } else {
+        summaryEl.innerHTML = `Aguardando definir energia (J) • Fototipo ${fot} • ${mod}`;
+      }
     }
   }
 
   if (statusPill) {
-    if (todasComEnergia) {
+    if (estaOk) {
       statusPill.className = "cab-accordion-status-pill pill-ok";
-      statusPill.textContent = "✓ Parâmetros OK";
+      statusPill.textContent = "✓ Confirmado";
+    } else if (todasComEnergia) {
+      statusPill.className = "cab-accordion-status-pill pill-pending";
+      statusPill.textContent = "⏳ Revisar";
     } else {
       statusPill.className = "cab-accordion-status-pill pill-pending";
       statusPill.textContent = "Aguardando";
@@ -1966,6 +1991,7 @@ function renderizarFormulariosCabine(servicos, historico) {
     }
 
     const isRealizada = rasc ? (rasc.status === "realizada") : !jaNaoFeita;
+    const isConfirmado = jaGravada || Boolean(rasc?.confirmado);
     const obsGeral = rasc?.obsGeral || "";
     const skipObs = rasc?.skipObs || "";
     const removerChk = rasc ? rasc.remover !== false : true;
@@ -1985,6 +2011,7 @@ function renderizarFormulariosCabine(servicos, historico) {
            data-cod-agendamento="${s.codAgendamento || ""}"
            data-area-nome="${sNome}"
            data-area-formatada="${areaFormatada}"
+           data-confirmado="${isConfirmado ? "true" : "false"}"
            data-status="${isRealizada ? "realizada" : "nao_realizada"}">
 
         <!-- CABEÇALHO DO ACORDEÃO (CLICÁVEL — COMEÇA FECHADO) -->
@@ -2028,6 +2055,10 @@ function renderizarFormulariosCabine(servicos, historico) {
             </div>
 
             <input type="text" class="cab-obs-input cab-param-obs" value="${obsGeral}" placeholder="💬 Observação clínica desta área (opcional)...">
+
+            <button type="button" class="cab-btn-confirmar-area">
+              ✓ Confirmar Parâmetros desta Área
+            </button>
           </div>
 
           <div class="cab-sec-nao-realizada" style="display:${!isRealizada ? "block" : "none"};">
@@ -2062,6 +2093,7 @@ function atualizarFormulariosComHistorico(historico) {
     const jaGravada = subzonasHist.some(sz => sz.jaSalvoHoje);
     const jaNaoFeita = subzonasHist.some(sz => sz.isNaoRealizadaHoje);
     card.classList.toggle("is-gravado", jaGravada);
+    if (jaGravada) card.setAttribute("data-confirmado", "true");
 
     const titleWrap = card.querySelector(".cab-param-title-wrap");
     if (titleWrap) {
@@ -2300,6 +2332,7 @@ async function finalizarAtendimentoCabine() {
     : verificarParametrosObrigatorios(pendentes);
   if (possuiPendencia) {
     finalizando = false;
+    definirAbaAtendimentoCabine("params");
     const nomes = areasSemEnergia.map(a => a.nomeArea).join(", ");
     let primeiroCardErro = null;
     let primeiroInpErro = null;
@@ -2325,6 +2358,31 @@ async function finalizarAtendimentoCabine() {
       elAtendStatusSalvar.textContent = `⚠️ Informe a energia (J) aplicada hoje em: ${nomes}.`;
     }
     return;
+  }
+
+  // Trava de revisão: impede finalizar com áreas pré-preenchidas da última sessão sem revisar/confirmar hoje
+  if (!isAvaliacao && elAtendForms) {
+    const cardsNaoConfirmados = Array.from(elAtendForms.querySelectorAll(".cab-param-card")).filter(c => {
+      const isReal = (c.getAttribute("data-status") || "realizada") === "realizada";
+      const jaConfirmou = c.getAttribute("data-confirmado") === "true";
+      return isReal && !jaConfirmou;
+    });
+    if (cardsNaoConfirmados.length > 0) {
+      finalizando = false;
+      definirAbaAtendimentoCabine("params");
+      const nomesPend = cardsNaoConfirmados
+        .map(c => (c.getAttribute("data-area-nome") || "Área").replace(/^\d+\s*-\s*/, "").trim())
+        .join(", ");
+      const primeiroPend = cardsNaoConfirmados[0];
+      alternarAcordeaoCardCabine(primeiroPend, true);
+      primeiroPend.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (elAtendStatusSalvar) {
+        elAtendStatusSalvar.style.display = "block";
+        elAtendStatusSalvar.className = "cabine-save-banner status-error";
+        elAtendStatusSalvar.textContent = `⏳ Revise e confirme os parâmetros de hoje antes de finalizar: ${nomesPend}.`;
+      }
+      return;
+    }
   }
 
   // Checa trava de evolução nos pendentes
@@ -2655,6 +2713,14 @@ async function inicializarCabine() {
   // Pré-carrega em background o catálogo, campanha e playbook oficial do AtendiAi MCP
   carregarContextoComercialAtendi().catch(() => {});
 
+  // Clique nas abas da sessão (1. IA Ao Vivo & Orçamento | 2. Parâmetros do Laser)
+  document.getElementById("cab-step-ind-1")?.addEventListener("click", () => {
+    definirAbaAtendimentoCabine("ia");
+  });
+  document.getElementById("cab-step-ind-2")?.addEventListener("click", () => {
+    definirAbaAtendimentoCabine("params");
+  });
+
   // Botão do rodapé fixo: pausa a escuta do Coach para o microfone do modal ficar 100% livre
   elBtnLancarOrcamentoFooter?.addEventListener("click", () => {
     pausarEscutaLiveCoachTemporariamente();
@@ -2894,8 +2960,47 @@ elAtendForms?.addEventListener("click", (e) => {
       inp.classList.remove("input-erro");
       inp.removeAttribute("data-sem-historico");
     }
-    if (card) atualizarResumoHeaderCard(card);
+    if (card) {
+      card.setAttribute("data-confirmado", "true");
+      atualizarResumoHeaderCard(card);
+    }
     salvarRascunhoCabine();
+    return;
+  }
+
+  // 2.5. Confirmar Parâmetros desta Área (quando manteve a mesma energia ou revisou)
+  const btnConfirmarArea = e.target.closest(".cab-btn-confirmar-area");
+  if (btnConfirmarArea) {
+    const card = btnConfirmarArea.closest(".cab-param-card");
+    if (!card) return;
+    const subItems = Array.from(card.querySelectorAll(".cab-subzona-item"));
+    const inpVazio = subItems
+      .map(s => s.querySelector(".cab-param-energia"))
+      .find(inp => !(parseFloat(inp?.value) > 0));
+    if (inpVazio) {
+      inpVazio.classList.add("input-erro");
+      inpVazio.focus();
+      return;
+    }
+    card.setAttribute("data-confirmado", "true");
+    atualizarResumoHeaderCard(card);
+    salvarRascunhoCabine();
+
+    // Avança automaticamente para a próxima área ainda não confirmada
+    const proximoPendente = Array.from(elAtendForms.querySelectorAll(".cab-param-card")).find(c =>
+      c !== card &&
+      (c.getAttribute("data-status") || "realizada") === "realizada" &&
+      c.getAttribute("data-confirmado") !== "true"
+    );
+    if (proximoPendente) {
+      alternarAcordeaoCardCabine(proximoPendente, true);
+      proximoPendente.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else {
+      alternarAcordeaoCardCabine(card, false);
+      if (elAtendStatusSalvar && elAtendStatusSalvar.classList.contains("status-error")) {
+        elAtendStatusSalvar.style.display = "none";
+      }
+    }
     return;
   }
 
@@ -2960,13 +3065,19 @@ elAtendForms?.addEventListener("input", (e) => {
     e.target.removeAttribute("data-sem-historico");
   }
   const card = e.target?.closest?.(".cab-param-card");
-  if (card) atualizarResumoHeaderCard(card);
+  if (card) {
+    card.setAttribute("data-confirmado", "true");
+    atualizarResumoHeaderCard(card);
+  }
   salvarRascunhoCabine();
 });
 
 elAtendForms?.addEventListener("change", (e) => {
   const card = e.target?.closest?.(".cab-param-card");
-  if (card) atualizarResumoHeaderCard(card);
+  if (card) {
+    card.setAttribute("data-confirmado", "true");
+    atualizarResumoHeaderCard(card);
+  }
   salvarRascunhoCabine();
 });
 

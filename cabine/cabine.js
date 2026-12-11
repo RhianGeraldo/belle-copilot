@@ -30,7 +30,20 @@ import {
 } from '../sidepanel/engines/laser-safety.js';
 import { consolidarPerfilClinicoCompleto } from '../sidepanel/engines/cadencia-ofertas.js';
 import { normalizarSexo } from '../sidepanel/engines/catalogo-areas.js';
-import { gerarDicaOfertaCabineIa } from '../sidepanel/core/ai-client.js';
+import {
+  gerarRoteiroLiveCoachCabineIa,
+  atualizarLiveCoachPeloAudioIa,
+  falaCabineEhSegura
+} from '../sidepanel/core/ai-client.js';
+import {
+  carregarContextoComercialAtendi,
+  registrarSessaoCabineNoAtendi,
+  anexarAudioSessaoCabineNoAtendi
+} from '../sidepanel/core/atendi-crm-client.js';
+import {
+  inicializarModalLancamentoOrcamento,
+  abrirModalLancamentoOrcamento
+} from '../sidepanel/components/modal-lancar-orcamento.js';
 import {
   iniciarGravacaoCabine,
   capturarBlobGravacaoAtual,
@@ -93,12 +106,12 @@ const elTimerMeta = document.getElementById("cab-timer-meta");
 
 const elAtendQtdServicos = document.getElementById("cab-atend-qtd-servicos");
 const elAtendSaldos = document.getElementById("cab-atend-saldos");
-const elCardOfertas = document.getElementById("cab-card-ofertas");
-const elOfertasTexto = document.getElementById("cab-ofertas-texto");
+const elAtendCardOfertas = document.getElementById("atend-card-ofertas");
 const elAtendQtdParams = document.getElementById("cab-atend-qtd-params");
 const elAtendStatusSalvar = document.getElementById("cab-atend-status-salvar");
 const elAtendForms = document.getElementById("cab-atend-forms");
 const elBtnVoltarFila = document.getElementById("cab-btn-voltar-fila");
+const elBtnLancarOrcamentoFooter = document.getElementById("btn-lancar-orcamento-consolidado");
 const elBtnFinalizar = document.getElementById("cab-btn-finalizar");
 
 const elKpiFinalizados = document.getElementById("cab-kpi-finalizados");
@@ -136,6 +149,7 @@ let sessaoInicioMs = null;
 let finalizando = false;
 let callbackConfirmarTrava = null;
 const rascunhoCabinePorGrupo = new Map(); // Preserva tudo que foi digitado por grupo/cliente
+const orcamentoLancadoPorGrupo = new Map(); // Guarda opportunity_id, valor e resumo lançados no CRM
 let chavesAguardandoConhecidas = new Set();
 let primeiraCargaFilaConcluida = false;
 let alertaAguardandoAtivo = false;
@@ -651,155 +665,646 @@ function pararCronometroCabine() {
   notificarParentStatus("");
 }
 
-// ================= O QUE OFERTAR HOJE (IA + FALLBACK MULTI-ÁREA) =================
-let ultimaAssinaturaOfertaIa = "";
+// ================= COPILOTO DE VENDAS IA (OPORTUNIDADE DA SESSÃO 360°) =================
+const STORAGE_KEY_ORCAMENTOS_CABINE = "belle_cabine_orcamentos_lancados_v1";
+const gruposComOrcamentoLancado = new Set((() => {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_KEY_ORCAMENTOS_CABINE);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+})());
 
-function formatarListaNatural(itens) {
-  const limpos = [...new Set((itens || []).filter(Boolean))];
-  if (limpos.length === 0) return "";
-  if (limpos.length === 1) return `<strong>${limpos[0]}</strong>`;
-  const copia = [...limpos];
-  const ult = copia.pop();
-  return `${copia.map(x => `<strong>${x}</strong>`).join(", ")} e <strong>${ult}</strong>`;
+function persistirOrcamentoLancadoCabine(chaveGrupo) {
+  if (!chaveGrupo) return;
+  gruposComOrcamentoLancado.add(chaveGrupo);
+  try {
+    sessionStorage.setItem(STORAGE_KEY_ORCAMENTOS_CABINE, JSON.stringify([...gruposComOrcamentoLancado]));
+  } catch (e) {}
 }
 
-function limparNomeAreaCurto(nome) {
-  return String(nome || "")
-    .replace(/^\d+\s*-\s*/, "")
-    .replace(/\s*-\s*depila[cç][aã]o\s+a\s+laser.*/i, "")
-    .replace(/\(.*?\)/g, "")
-    .replace(/\bEXCETO\s+ANAL\b/i, "")
-    .replace(/\s+/g, " ")
-    .trim();
+function atualizarEstadoBotaoFinalizarCabine() {
+  const jaLancou = Boolean(grupoAtivo && gruposComOrcamentoLancado.has(grupoAtivo.key));
+  const isAvaliacao = Boolean(grupoAtivo?.isAvaliacao);
+
+  // Barra de etapas (1. IA Ao Vivo & Orçamento -> 2. Parâmetros do Laser)
+  const elStepsBar = document.getElementById("cab-session-steps-bar");
+  const elStep1 = document.getElementById("cab-step-ind-1");
+  const elStep2 = document.getElementById("cab-step-ind-2");
+  if (elStepsBar) elStepsBar.style.display = isAvaliacao ? "none" : "flex";
+  if (elStep1) {
+    elStep1.classList.toggle("active", !jaLancou);
+    elStep1.classList.toggle("done", jaLancou);
+    const n1 = elStep1.querySelector(".cab-session-step-num");
+    if (n1) n1.textContent = jaLancou ? "✓" : "1";
+  }
+  if (elStep2) {
+    elStep2.classList.toggle("active", jaLancou);
+    elStep2.classList.remove("done");
+  }
+
+  // ETAPA 1: Mostra somente IA Ao Vivo (+ Áreas de Hoje) e oculta Parâmetros + Finalizar
+  // ETAPA 2: Oculta IA Ao Vivo e mostra Parâmetros de Hoje + Finalizar
+  if (elAtendCardOfertas) {
+    elAtendCardOfertas.style.display = (!isAvaliacao && !jaLancou) ? "flex" : "none";
+  }
+
+  const elSecParams = document.getElementById("cab-section-params");
+  if (elSecParams) {
+    elSecParams.style.display = (!isAvaliacao && jaLancou) ? "flex" : "none";
+  }
+
+  if (elBtnLancarOrcamentoFooter) {
+    elBtnLancarOrcamentoFooter.classList.toggle("is-lancado", jaLancou);
+    elBtnLancarOrcamentoFooter.textContent = jaLancou
+      ? "✅ Orçamento Lançado (+ Novo)"
+      : "🎙️ Lançar Orçamento";
+  }
+
+  if (elBtnFinalizar && !finalizando) {
+    elBtnFinalizar.style.display = jaLancou ? "inline-flex" : "none";
+    elBtnFinalizar.classList.remove("is-bloqueado-orcamento");
+    elBtnFinalizar.textContent = "✅ Finalizar Atendimento";
+  }
 }
 
-function montarAreasHojeComProgresso() {
-  if (!grupoAtivo) return [];
-  return (grupoAtivo.servicosUnificados || []).map(s => {
-    const nomeLimpo = s.nome.replace(/^\d+\s*-\s*/, "").trim();
-    const normAlvo = normalizarNomeAreaParaMatch(nomeLimpo);
-    const saldo = (saldosAtivosCabine || []).find(item => {
-      const c = item.cod_servico || item.codServ;
-      if (s.cod_servico && c && String(c) === String(s.cod_servico)) return true;
-      const nItem = normalizarNomeAreaParaMatch(item.servico || item.nome || "");
-      return normAlvo && nItem && (nItem.includes(normAlvo) || normAlvo.includes(nItem));
+window.addEventListener("belle:orcamento-lancado", (evt) => {
+  if (!grupoAtivo) return;
+  const det = evt?.detail || {};
+  orcamentoLancadoPorGrupo.set(grupoAtivo.key, {
+    opportunityId: det.oportunidadeId || null,
+    contactId: det.contatoId || null,
+    titulo: det.titulo || null,
+    valorNumerico: Number(det.valorNumerico || 0),
+    resumoConversa: det.resumoConversa || null
+  });
+  persistirOrcamentoLancadoCabine(grupoAtivo.key);
+  pararEscutaLiveCoach();
+  atualizarEstadoBotaoFinalizarCabine();
+  if (elAtendStatusSalvar && elAtendStatusSalvar.classList.contains("status-error")) {
+    elAtendStatusSalvar.style.display = "none";
+  }
+  const elScroll = document.getElementById("cab-active-scroll");
+  if (elScroll) elScroll.scrollTo({ top: 0, behavior: "smooth" });
+});
+
+let liveCoachEstado = {
+  grupoKey: "",
+  roteiro: null,
+  perfil: null,
+  estrategia: null,
+  contextoAtendi: null,
+  etapaAtual: "gancho", // "gancho" | "aprofundamento" | "fechamento_recepcao" | "objecao"
+  modo: "roteiro", // "roteiro" | "objecao" | "fechamento"
+  ofertaAtiva: null,
+  falaAtual: "",
+  timeline: [] // Histórico completo de sugestões da IA para auditoria no Atendi
+};
+
+function registrarEventoTimelineCoach(origem = "inicial") {
+  const fala = String(liveCoachEstado.falaAtual || "").trim();
+  if (!fala) return;
+  liveCoachEstado.timeline.push({
+    timestamp: new Date().toISOString(),
+    origem,
+    etapa: liveCoachEstado.etapaAtual || "gancho",
+    modo: liveCoachEstado.modo || "roteiro",
+    ofertaTitulo: liveCoachEstado.ofertaAtiva?.titulo || null,
+    tipoFase: liveCoachEstado.ofertaAtiva?.tipoFase || null,
+    oQue: liveCoachEstado.ofertaAtiva?.oQueOfertar || null,
+    porQue: liveCoachEstado.ofertaAtiva?.porQueOfertar || null,
+    fala
+  });
+}
+
+// Motor de escuta contínua ao vivo (100% hands-free via Web Speech API)
+const liveCoachAudio = {
+  recognition: null,
+  ativo: false,
+  pausadoPeloModal: false,
+  analisandoIa: false,
+  transcricaoFinal: "",
+  transcricaoCompleta: "", // Sem truncamento, enviada na auditoria ao finalizar
+  charsNovosDesdeUltimaAnalise: 0,
+  ultimaAnaliseMs: 0,
+  errosConsecutivos: 0,
+  timerDebounce: null,
+  timerRestart: null
+};
+
+function atualizarStatusMicLiveCoach(estado, texto = "") {
+  const pill = document.getElementById("cab-coach-mic-pill");
+  const label = document.getElementById("cab-coach-mic-label");
+  if (!pill || !label) return;
+  pill.classList.remove("is-analyzing", "is-paused");
+  if (estado === "analyzing") {
+    pill.classList.add("is-analyzing");
+    label.textContent = texto || "Atualizando...";
+  } else if (estado === "paused") {
+    pill.classList.add("is-paused");
+    label.textContent = texto || "Pausado";
+  } else {
+    label.textContent = texto || "Ouvindo";
+  }
+}
+
+function pararEscutaLiveCoach() {
+  liveCoachAudio.ativo = false;
+  liveCoachAudio.pausadoPeloModal = false;
+  clearTimeout(liveCoachAudio.timerDebounce);
+  clearTimeout(liveCoachAudio.timerRestart);
+  if (liveCoachAudio.recognition) {
+    try { liveCoachAudio.recognition.onend = null; } catch (e) {}
+    try { liveCoachAudio.recognition.stop(); } catch (e) {}
+    liveCoachAudio.recognition = null;
+  }
+  atualizarStatusMicLiveCoach("paused", "Escuta encerrada");
+}
+
+function pausarEscutaLiveCoachTemporariamente() {
+  if (!liveCoachAudio.ativo) return;
+  liveCoachAudio.pausadoPeloModal = true;
+  clearTimeout(liveCoachAudio.timerDebounce);
+  clearTimeout(liveCoachAudio.timerRestart);
+  if (liveCoachAudio.recognition) {
+    try { liveCoachAudio.recognition.stop(); } catch (e) {}
+  }
+  atualizarStatusMicLiveCoach("paused", "Pausado (modal aberto)");
+}
+
+function retomarEscutaLiveCoach() {
+  if (!grupoAtivo || grupoAtivo.isAvaliacao) return;
+  if (!liveCoachAudio.pausadoPeloModal) return;
+  liveCoachAudio.pausadoPeloModal = false;
+  iniciarEscutaLiveCoach();
+}
+
+const LIVE_COACH_MIN_NOVOS_CHARS = 25;
+const LIVE_COACH_MIN_CHARS_GANCHO = 10; // Detecta respostas curtas como "Sim, gosto!" na etapa gancho
+const LIVE_COACH_COOLDOWN_MS = 10000;   // Máximo 1 chamada de IA a cada 10s
+const LIVE_COACH_DEBOUNCE_MS = 3500;    // Aguarda 3.5s de pausa na fala antes de chamar IA
+
+async function processarTranscricaoLiveCoachIa() {
+  if (!grupoAtivo || !liveCoachEstado.roteiro || liveCoachAudio.analisandoIa) return;
+  const textoTotal = liveCoachAudio.transcricaoFinal.trim();
+  const tempoDesdeUltima = Date.now() - liveCoachAudio.ultimaAnaliseMs;
+  const minChars = liveCoachEstado.etapaAtual === "gancho" ? LIVE_COACH_MIN_CHARS_GANCHO : LIVE_COACH_MIN_NOVOS_CHARS;
+  if (liveCoachAudio.charsNovosDesdeUltimaAnalise < minChars || tempoDesdeUltima < LIVE_COACH_COOLDOWN_MS) return;
+
+  const chaveMomento = grupoAtivo.key;
+  liveCoachAudio.analisandoIa = true;
+  liveCoachAudio.charsNovosDesdeUltimaAnalise = 0;
+  liveCoachAudio.ultimaAnaliseMs = Date.now();
+  atualizarStatusMicLiveCoach("analyzing", "Atualizando...");
+
+  try {
+    const resp = await atualizarLiveCoachPeloAudioIa({
+      clienteNome: grupoAtivo.clienteNome || "Cliente",
+      transcricaoRecente: textoTotal,
+      falaAnteriorNaTela: liveCoachEstado.falaAtual || "",
+      etapaAtual: liveCoachEstado.etapaAtual || "gancho",
+      estrategia: liveCoachEstado.estrategia,
+      ofertaAtual: liveCoachEstado.ofertaAtiva || liveCoachEstado.roteiro.ofertaPrincipal,
+      contextoAtendi: liveCoachEstado.contextoAtendi
     });
 
-    const feitas = saldo ? (parseInt(saldo.gasto ?? saldo.realizadas ?? 0, 10) || 0) : 0;
-    const total = saldo ? (parseInt(saldo.quantidade ?? saldo.contratadas ?? 0, 10) || 0) : 0;
-    const restantes = total > 0 ? Math.max(0, total - feitas) : null;
-    return {
-      nome: limparNomeAreaCurto(nomeLimpo) || nomeLimpo,
-      feitas,
-      total,
-      restantes
-    };
-  });
-}
+    if (!grupoAtivo || grupoAtivo.key !== chaveMomento) return;
+    if (resp?.alterar !== true || !resp?.fala) return;
+    if (!falaCabineEhSegura(resp.fala, grupoAtivo.clienteNome)) return;
 
-function montarFraseFallbackMultiArea(areasHoje, sugestoesNovas, planosHoje) {
-  const textoNovas = formatarListaNatural(sugestoesNovas.slice(0, 2));
-  const ehCortesia = planosHoje.some(p => String(p).toLowerCase().includes("cortesia")) ||
-    (areasHoje.length > 0 && areasHoje.every(a => a.total > 0 && a.total <= 3));
+    liveCoachEstado.modo = resp.modo || "roteiro";
+    if (resp.etapa) liveCoachEstado.etapaAtual = resp.etapa;
+    if (resp.ofertaTitulo) {
+      const atual = liveCoachEstado.ofertaAtiva || {};
+      const mesmoAlvo = atual.titulo && resp.ofertaTitulo.toLowerCase().trim() === atual.titulo.toLowerCase().trim();
+      liveCoachEstado.ofertaAtiva = {
+        ...atual,
+        titulo: resp.ofertaTitulo,
+        tipoFase: resp.tipoFase || atual.tipoFase || "expansao",
+        fasePill: resp.fasePill || atual.fasePill || resp.ofertaTitulo,
+        oQueOfertar: mesmoAlvo ? (atual.oQueOfertar || resp.ofertaTitulo) : `Ofertar ${resp.ofertaTitulo}`,
+        porQueOfertar: mesmoAlvo ? (atual.porQueOfertar || "") : "Alternativa sugerida ao vivo conforme resposta da cliente."
+      };
+    }
+    liveCoachEstado.falaAtual = String(resp.fala).replace(/^["'“”]+|["'“”]+$/g, "").trim();
+    registrarEventoTimelineCoach("ao_vivo");
 
-  if (ehCortesia) {
-    const nomes = formatarListaNatural(areasHoje.map(a => a.nome));
-    return `Você pode ofertar o <strong>pacote completo de 10 sessões</strong> de ${nomes}${textoNovas ? `, e também sugerir ${textoNovas}` : ""}.`;
-  }
-
-  const areasAcabando = areasHoje.filter(a => a.total >= 5 && (a.restantes <= 2 || (a.feitas / a.total) >= 0.8));
-  if (areasAcabando.length > 0) {
-    const nomesAcabando = formatarListaNatural(areasAcabando.map(a => a.nome));
-    const minRest = Math.min(...areasAcabando.map(a => a.restantes ?? 2));
-    const motivo = minRest <= 1 ? "já estão na última sessão" : `restam apenas ${minRest} sessões`;
-    const verbo = areasAcabando.length > 1 ? `elas ${motivo}` : (minRest <= 1 ? "ela já está na última sessão" : `restam apenas ${minRest} sessões`);
-    return `Você pode ofertar o <strong>plano de manutenção de 5 sessões</strong> de ${nomesAcabando}, porque ${verbo}${textoNovas ? `, e também novas áreas como ${textoNovas}` : ""}.`;
-  }
-
-  if (textoNovas) {
-    const nomesHoje = formatarListaNatural(areasHoje.slice(0, 3).map(a => a.nome));
-    return `Ela já faz ${nomesHoje} — ótimo momento para ofertar novas áreas como ${textoNovas}.`;
-  }
-  return "";
-}
-
-function atualizarOfertasCabine(agendarIa = true) {
-  if (!elCardOfertas || !elOfertasTexto || !grupoAtivo) return;
-  const appPrincipal = grupoAtivo.agendamentos[0];
-  if (!appPrincipal || grupoAtivo.isAvaliacao) {
-    elCardOfertas.style.display = "none";
-    return;
-  }
-
-  let perfil = null;
-  try {
-    perfil = consolidarPerfilClinicoCompleto(
-      appPrincipal,
-      saldosAtivosCabine,
-      historicoLaserAtivo,
-      sexoClienteAtivo
-    );
+    renderizarLiveCoachCabine();
   } catch (err) {
-    console.warn("[Cabine] Erro ao consolidar sugestão de oferta:", err);
-  }
-
-  const areasHoje = montarAreasHojeComProgresso();
-  const planosHoje = grupoAtivo.agendamentos.map(a => a.nomePlano || a.procedimento).filter(Boolean);
-  const sugestoesNovas = (perfil?.areasNuncaFeitas || [])
-    .slice(0, 6)
-    .map(a => (typeof a === "string" ? a : (a?.nome || a?.label || "")))
-    .filter(Boolean);
-  const orcamentosPendentes = (perfil?.orcamentosPendentes || [])
-    .map(o => o?.nomePlano || o?.plano || "")
-    .filter(Boolean);
-
-  const fallbackHtml = montarFraseFallbackMultiArea(areasHoje, sugestoesNovas, planosHoje);
-
-  // Chama a IA gratuita 1 única vez com todos os dados consolidados.
-  // Só exibe o fallback local se a IA falhar ou retornar vazio (evita trocar a frase na tela).
-  if (!agendarIa) {
-    if (fallbackHtml) {
-      elOfertasTexto.innerHTML = fallbackHtml;
-      elCardOfertas.style.display = "flex";
-    } else {
-      elCardOfertas.style.display = "none";
+    console.warn("[LiveCoach Áudio] Falha na atualização ao vivo:", err?.message || err);
+  } finally {
+    liveCoachAudio.analisandoIa = false;
+    if (liveCoachAudio.ativo && !liveCoachAudio.pausadoPeloModal) {
+      atualizarStatusMicLiveCoach("listening", "Ouvindo");
     }
+  }
+}
+
+function iniciarEscutaLiveCoach() {
+  if (!grupoAtivo || grupoAtivo.isAvaliacao) return;
+  const SpeechRecClass = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecClass) {
+    atualizarStatusMicLiveCoach("paused", "Sem suporte a voz neste navegador");
     return;
   }
 
-  const chaveGrupo = grupoAtivo.key;
-  const assinatura = JSON.stringify({ chaveGrupo, areasHoje, sugestoesNovas: sugestoesNovas.slice(0, 4), sexoClienteAtivo });
-  if (assinatura === ultimaAssinaturaOfertaIa) return;
-  ultimaAssinaturaOfertaIa = assinatura;
+  clearTimeout(liveCoachAudio.timerRestart);
+  if (liveCoachAudio.recognition) {
+    try { liveCoachAudio.recognition.onend = null; } catch (e) {}
+    try { liveCoachAudio.recognition.stop(); } catch (e) {}
+    liveCoachAudio.recognition = null;
+  }
 
-  gerarDicaOfertaCabineIa({
-    clienteNome: grupoAtivo.clienteNome,
-    sexo: sexoClienteAtivo,
-    planosHoje,
-    areasHoje,
-    areasNuncaFeitas: sugestoesNovas,
-    orcamentosPendentes
-  }).then(textoIa => {
-    if (!grupoAtivo || grupoAtivo.key !== chaveGrupo) return;
-    if (textoIa) {
-      elOfertasTexto.textContent = textoIa;
-      elCardOfertas.style.display = "flex";
-    } else if (fallbackHtml) {
-      elOfertasTexto.innerHTML = fallbackHtml;
-      elCardOfertas.style.display = "flex";
-    } else {
-      elCardOfertas.style.display = "none";
+  const rec = new SpeechRecClass();
+  rec.lang = "pt-BR";
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.maxAlternatives = 1;
+
+  liveCoachAudio.recognition = rec;
+  liveCoachAudio.ativo = true;
+  liveCoachAudio.pausadoPeloModal = false;
+
+  rec.onstart = () => {
+    liveCoachAudio.errosConsecutivos = 0;
+    atualizarStatusMicLiveCoach("listening", "Ouvindo");
+  };
+
+  rec.onresult = (event) => {
+    if (!liveCoachAudio.ativo || liveCoachAudio.pausadoPeloModal) return;
+    liveCoachAudio.errosConsecutivos = 0;
+    let houveFinal = false;
+
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const item = event.results[i];
+      const txt = (item[0]?.transcript || "").trim();
+      if (!txt) continue;
+      if (item.isFinal) {
+        liveCoachAudio.transcricaoFinal = `${liveCoachAudio.transcricaoFinal} ${txt}`.trim().slice(-2400);
+        liveCoachAudio.transcricaoCompleta = `${liveCoachAudio.transcricaoCompleta} ${txt}`.trim();
+        liveCoachAudio.charsNovosDesdeUltimaAnalise += txt.length;
+        houveFinal = true;
+      }
     }
-  }).catch(err => {
-    console.warn("[Cabine] IA indisponível, usando resumo multi-área local:", err?.message || err);
-    if (!grupoAtivo || grupoAtivo.key !== chaveGrupo) return;
-    if (fallbackHtml) {
-      elOfertasTexto.innerHTML = fallbackHtml;
-      elCardOfertas.style.display = "flex";
-    } else {
-      elCardOfertas.style.display = "none";
+
+    if (houveFinal) {
+      clearTimeout(liveCoachAudio.timerDebounce);
+      const tempoDesdeUltima = Date.now() - liveCoachAudio.ultimaAnaliseMs;
+      const minChars = liveCoachEstado.etapaAtual === "gancho" ? LIVE_COACH_MIN_CHARS_GANCHO : LIVE_COACH_MIN_NOVOS_CHARS;
+
+      if (liveCoachAudio.charsNovosDesdeUltimaAnalise >= minChars) {
+        const esperaMs = Math.max(LIVE_COACH_DEBOUNCE_MS, LIVE_COACH_COOLDOWN_MS - tempoDesdeUltima);
+        liveCoachAudio.timerDebounce = setTimeout(() => {
+          processarTranscricaoLiveCoachIa();
+        }, esperaMs);
+      }
+    }
+  };
+
+  rec.onerror = (event) => {
+    console.warn("[LiveCoach Áudio] Evento:", event.error);
+    if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+      liveCoachAudio.ativo = false;
+      atualizarStatusMicLiveCoach("paused", "Mic bloqueado");
+      return;
+    }
+    if (event.error === "network" || event.error === "audio-capture") {
+      liveCoachAudio.errosConsecutivos += 1;
+      if (liveCoachAudio.errosConsecutivos >= 3) {
+        liveCoachAudio.ativo = false;
+        atualizarStatusMicLiveCoach("paused", "Mic indisponível");
+      }
+    }
+  };
+
+  rec.onend = () => {
+    if (liveCoachAudio.ativo && !liveCoachAudio.pausadoPeloModal && grupoAtivo) {
+      liveCoachAudio.timerRestart = setTimeout(() => {
+        if (liveCoachAudio.ativo && !liveCoachAudio.pausadoPeloModal && grupoAtivo) {
+          iniciarEscutaLiveCoach();
+        }
+      }, 600);
+    }
+  };
+
+  try {
+    rec.start();
+  } catch (e) {
+    console.warn("[LiveCoach Áudio] Erro ao iniciar escuta:", e);
+  }
+}
+
+function resetarLiveCoachCabine() {
+  pararEscutaLiveCoach();
+  liveCoachAudio.transcricaoFinal = "";
+  liveCoachAudio.transcricaoCompleta = "";
+  liveCoachAudio.charsNovosDesdeUltimaAnalise = 0;
+  liveCoachAudio.ultimaAnaliseMs = 0;
+  liveCoachAudio.errosConsecutivos = 0;
+  liveCoachAudio.analisandoIa = false;
+
+  liveCoachEstado = {
+    grupoKey: "",
+    roteiro: null,
+    perfil: null,
+    estrategia: null,
+    contextoAtendi: liveCoachEstado.contextoAtendi,
+    etapaAtual: "gancho",
+    modo: "roteiro",
+    ofertaAtiva: null,
+    falaAtual: "",
+    timeline: []
+  };
+}
+
+function obterListaOfertasDoCoach() {
+  if (!liveCoachEstado.roteiro || !grupoAtivo || liveCoachEstado.grupoKey !== grupoAtivo.key) return [];
+  const lista = [];
+  if (liveCoachEstado.ofertaAtiva?.titulo) lista.push(liveCoachEstado.ofertaAtiva.titulo);
+  if (liveCoachEstado.roteiro.ofertaPrincipal?.titulo) {
+    lista.push(liveCoachEstado.roteiro.ofertaPrincipal.titulo);
+  }
+  (liveCoachEstado.roteiro.planosB || []).forEach(pb => {
+    if (pb?.titulo) lista.push(pb.titulo);
+  });
+  return [...new Set(lista)];
+}
+
+function obterOfertaAtivaDoCoach() {
+  if (!grupoAtivo || liveCoachEstado.grupoKey !== grupoAtivo.key) return null;
+  return liveCoachEstado.ofertaAtiva || liveCoachEstado.roteiro?.ofertaPrincipal || null;
+}
+
+function montarRoteiroLocalFallback(appContexto, perfil) {
+  const rawCli = String(appContexto?.clienteNome || "Cliente").trim().split(/\s+/)[0];
+  const nomeCli = rawCli ? rawCli.charAt(0).toUpperCase() + rawCli.slice(1).toLowerCase() : "Cliente";
+
+  const limparRotuloAreaFala = (txt) => String(txt || "")
+    .replace(/^\d+\s*-\s*/, "")
+    .replace(/\s*-\s*depila[cç][aã]o.*$/i, "")
+    .replace(/\(.*?\)/g, "")
+    .replace(/\bEXCETO\s+PEITO\s+E\s+LINHA\s+ALBA\b/gi, "")
+    .replace(/\bEXCETO\s+ANAL\b/gi, "")
+    .replace(/\bFEM\.?\b/gi, "")
+    .replace(/\bMASC\.?\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase()
+    .replace(/(^|\s)\S/g, l => l.toUpperCase())
+    .replace(/\b(E|De|Da|Do|Das|Dos)\b/g, m => m.toLowerCase());
+
+  const pacotesAtivos = perfil?.pacotesAtivos || [];
+  // Ordena por urgência real: 10/10 (última sessão hoje) primeiro, depois 9/10, depois 8/10
+  const todasRetaFinal = pacotesAtivos
+    .filter(p => p.total >= 5 && (p.saldo <= 2 || p.realizadas >= 8))
+    .sort((a, b) => {
+      const restA = Math.max(0, (a.total || 10) - (a.realizadas || 0));
+      const restB = Math.max(0, (b.total || 10) - (b.realizadas || 0));
+      if (restA !== restB) return restA - restB;
+      return (b.realizadas || 0) - (a.realizadas || 0);
+    });
+  const temUltimaSessaoHoje = todasRetaFinal.some(p => (p.saldo ?? Math.max(0, (p.total || 10) - (p.realizadas || 0))) <= 0 || p.realizadas >= p.total);
+  const orcamentosPendentesRecentes = (perfil?.orcamentosPendentes || []).filter(o => {
+    const dias = Number(o.diasCorridos);
+    return Number.isNaN(dias) || dias <= 30;
+  });
+  const maxSessaoAtiva = Math.max(0, ...pacotesAtivos.map(p => Number(p.realizadas || 0)));
+  const resumoAreasHoje = pacotesAtivos
+    .slice(0, 8)
+    .map(p => `${limparRotuloAreaFala(p.area || p.plano)} (${p.realizadas || 0}/${p.total || 10})`)
+    .join(", ");
+  const areasProibidas = [...new Set(
+    pacotesAtivos
+      .filter(p => !todasRetaFinal.includes(p))
+      .map(p => limparRotuloAreaFala(p.area || p.plano))
+      .filter(Boolean)
+  )];
+
+  const planosB = [];
+  let principal = null;
+  let faseCiclo = "semente_inicio";
+
+  // Ordem comercial real da cabine:
+  // 1) Áreas na reta final HOJE (8/10, 9/10, 10/10) -> Manutenção urgente (senão a cliente encerra e sai sem renovar!)
+  // 2) Orçamento pendente RECENTE (<= 30 dias) -> Resgate quente
+  // 3) Áreas finalizadas/vencidas no passado -> Manutenção
+  // 4) Nova área (meio do tratamento 4–7 ou semente leve 1–3)
+  if (todasRetaFinal.length > 0) {
+    faseCiclo = "manutencao_reta_final";
+    const nomesReta = [...new Set(todasRetaFinal.map(p => limparRotuloAreaFala(p.area || p.plano)).filter(Boolean))];
+    const top3 = nomesReta.slice(0, 3);
+    const resumoAreas = top3.length === 1
+      ? top3[0]
+      : `${top3.slice(0, -1).join(", ")} e ${top3[top3.length - 1]}`;
+    principal = {
+      titulo: `Manutenção 5 Sessões: ${resumoAreas}`,
+      tipoFase: "renovacao",
+      fasePill: `💎 Manutenção • ${nomesReta.slice(0, 2).join(" + ")}${nomesReta.length > 2 ? ` +${nomesReta.length - 2}` : ""}`,
+      areaCurta: resumoAreas,
+      oQueOfertar: `Ofertar plano de manutenção com 5 sessões para ${resumoAreas}`,
+      porQueOfertar: temUltimaSessaoHoje
+        ? `Hoje é a última sessão (10/10) — garantir renovação antes de encerrar o ciclo.`
+        : `Está na reta final (${todasRetaFinal[0].realizadas}/${todasRetaFinal[0].total}) — melhor momento para fechar a manutenção.`
+    };
+  } else if (orcamentosPendentesRecentes.length > 0) {
+    faseCiclo = "resgate";
+    const p = orcamentosPendentesRecentes[0];
+    const area = limparRotuloAreaFala(p.area || p.plano || "seu pacote pendente");
+    principal = {
+      titulo: `Resgate: ${area}`,
+      tipoFase: "pendente",
+      fasePill: `🔥 Resgate • ${area}`,
+      areaCurta: area,
+      oQueOfertar: `Retomar proposta pendente de ${area}`,
+      porQueOfertar: `Orçamento em aberto${p.valorFinal ? ` (${p.valorFinal})` : ""} — aproveitar que ela está na clínica hoje.`
+    };
+  } else if (perfil?.pacotesFinalizadosOuVencidos?.length > 0) {
+    faseCiclo = "manutencao_reta_final";
+    const f = perfil.pacotesFinalizadosOuVencidos[0];
+    const area = limparRotuloAreaFala(f.area || f.plano || "área concluída");
+    principal = {
+      titulo: `Manutenção 5 Sessões: ${area}`,
+      tipoFase: "renovacao",
+      fasePill: `💎 Manutenção • ${area}`,
+      areaCurta: area,
+      oQueOfertar: `Ofertar plano de manutenção com 5 sessões para ${area}`,
+      porQueOfertar: `Ela já concluiu ${area} no passado — manter o resultado liso sem voltar pelos.`
+    };
+  } else {
+    faseCiclo = maxSessaoAtiva >= 4 ? "cross_sell_meio" : "semente_inicio";
+    const novaArea = (perfil?.areasNuncaFeitas || [])[0] || "Meia Perna";
+    const areasAtuaisLista = [...new Set(pacotesAtivos.map(p => limparRotuloAreaFala(p.area || p.plano)).filter(Boolean))].slice(0, 3);
+    const textoAreasAtuais = areasAtuaisLista.length > 1
+      ? `${areasAtuaisLista.slice(0, -1).join(", ")} e ${areasAtuaisLista[areasAtuaisLista.length - 1]}`
+      : (areasAtuaisLista[0] || "outras áreas");
+    principal = {
+      titulo: `Nova Área: ${novaArea} (10 Sessões)`,
+      tipoFase: "expansao",
+      fasePill: `⚡ Nova Área • ${novaArea}`,
+      areaCurta: novaArea,
+      oQueOfertar: `Ofertar ${novaArea} (10 sessões)`,
+      porQueOfertar: `A cliente já faz ${textoAreasAtuais}, mas ainda não faz ${novaArea}.`
+    };
+  }
+
+  // Monta até 2 opções de Plano B (áreas livres diferentes da principal)
+  (perfil?.areasNuncaFeitas || []).slice(0, 3).forEach(area => {
+    const titulo = `Nova Área: ${area} (10 Sessões)`;
+    if (principal && principal.titulo !== titulo && planosB.length < 2) {
+      planosB.push({
+        titulo,
+        tipoFase: "expansao",
+        fasePill: `⚡ Nova Área • ${area}`,
+        areaCurta: area
+      });
     }
   });
+
+  // Fala local de abertura curta e objetiva adaptada à fase do ciclo
+  const areaCurta = principal.areaCurta || principal.titulo;
+  const areaNorm = areaCurta.toLowerCase();
+  let ganchoRotina = `${nomeCli}, além de hoje, ${areaCurta} também te incomoda no dia a dia?`;
+  if (areaNorm.includes("perna") || areaNorm.includes("coxa")) {
+    ganchoRotina = `${nomeCli}, você gosta de usar bastante shorts ou ir à praia?`;
+  } else if (areaNorm.includes("axila") || areaNorm.includes("braç") || areaNorm.includes("brac")) {
+    ganchoRotina = `${nomeCli}, no dia a dia você usa bastante regata ou blusinha sem manga?`;
+  } else if (areaNorm.includes("glút") || areaNorm.includes("glut") || areaNorm.includes("virilha")) {
+    ganchoRotina = `${nomeCli}, você curte bastante praia ou piscina no fim de semana?`;
+  }
+
+  let falaAberturaLocal = ganchoRotina;
+  if (faseCiclo === "resgate") {
+    falaAberturaLocal = `${nomeCli}, ficou alguma dúvida na proposta de ${areaCurta} pra recepção te ajudar na saída?`;
+  } else if (faseCiclo === "manutencao_reta_final") {
+    falaAberturaLocal = temUltimaSessaoHoje
+      ? `${nomeCli}, hoje é a última sessão do seu pacote — o que você está achando do resultado até aqui?`
+      : `${nomeCli}, estamos chegando no final do seu pacote — o que você está achando do resultado até aqui?`;
+  }
+
+  return {
+    faseCiclo,
+    resumoAreasHoje,
+    areasProibidas,
+    ofertaPrincipal: principal,
+    fala: falaAberturaLocal,
+    planosB
+  };
+}
+
+function renderizarLiveCoachCabine() {
+  if (!elAtendCardOfertas) return;
+
+  const ofertaAtiva = liveCoachEstado.ofertaAtiva || liveCoachEstado.roteiro?.ofertaPrincipal;
+  const isObjecao = liveCoachEstado.modo === "objecao";
+
+  const elHero = document.getElementById("cab-coach-hero");
+  const elFasePill = document.getElementById("cab-coach-fase-pill");
+  const elOQue = document.getElementById("cab-coach-o-que");
+  const elPorQue = document.getElementById("cab-coach-por-que");
+  const elFala = document.getElementById("cab-coach-fala");
+
+  elHero?.classList.toggle("is-objecao", isObjecao);
+
+  if (elFasePill && ofertaAtiva) {
+    const tipo = ofertaAtiva.tipoFase || "expansao";
+    elFasePill.className = `cab-coach-fase-pill fase-${tipo}`;
+    elFasePill.textContent = isObjecao
+      ? `🛡️ Contorno • ${ofertaAtiva.titulo || "Objeção"}`
+      : (ofertaAtiva.fasePill || ofertaAtiva.titulo || "Oferta de Revenda");
+  }
+
+  if (elOQue && ofertaAtiva) {
+    elOQue.textContent = ofertaAtiva.oQueOfertar || ofertaAtiva.titulo || "";
+  }
+  const elPorQueRow = document.getElementById("cab-coach-por-que-row");
+  if (elPorQue && ofertaAtiva) {
+    const pq = ofertaAtiva.porQueOfertar || "";
+    elPorQue.textContent = pq;
+    if (elPorQueRow) elPorQueRow.style.display = pq ? "flex" : "none";
+  }
+
+  if (elFala) {
+    const falaLimpa = String(liveCoachEstado.falaAtual || "").replace(/^["'“”]+|["'“”]+$/g, "").trim();
+    elFala.textContent = falaLimpa ? `"${falaLimpa}"` : "Preparando o que falar...";
+  }
+}
+
+async function atualizarOfertasCabine(forcarIa = false) {
+  if (!elAtendCardOfertas || !grupoAtivo) return;
+  const appPrincipal = grupoAtivo.agendamentos[0];
+  if (!appPrincipal || grupoAtivo.isAvaliacao || gruposComOrcamentoLancado.has(grupoAtivo.key)) {
+    elAtendCardOfertas.style.display = "none";
+    return;
+  }
+
+  elAtendCardOfertas.style.display = "flex";
+  const chaveMomento = grupoAtivo.key;
+
+  const appContexto = {
+    ...appPrincipal,
+    clienteNome: grupoAtivo.clienteNome || appPrincipal.clienteNome,
+    codCliente: grupoAtivo.codCliente || appPrincipal.codCliente,
+    arrServ: Array.isArray(grupoAtivo.servicosUnificados) && grupoAtivo.servicosUnificados.length > 0
+      ? grupoAtivo.servicosUnificados
+      : (appPrincipal.arrServ || [])
+  };
+
+  const perfil = consolidarPerfilClinicoCompleto(
+    appContexto,
+    state.todosSaldosCliente || saldosAtivosCabine || [],
+    historicoLaserAtivo || [],
+    sexoClienteAtivo
+  );
+
+  // Busca contexto comercial do MCP do AtendiAi (cache de 30 min -> quase 0ms)
+  const contextoAtendi = await carregarContextoComercialAtendi({ forcar: forcarIa }).catch(() => null);
+  if (!grupoAtivo || grupoAtivo.key !== chaveMomento) return;
+
+  const estrategiaLocal = montarRoteiroLocalFallback(appContexto, perfil);
+  liveCoachEstado.grupoKey = chaveMomento;
+  liveCoachEstado.perfil = perfil;
+  liveCoachEstado.estrategia = estrategiaLocal;
+  liveCoachEstado.contextoAtendi = contextoAtendi;
+  liveCoachEstado.etapaAtual = "gancho";
+
+  // Gera UMA única fala pela IA já com fase + oferta decididas deterministicamente
+  try {
+    const roteiroIa = await gerarRoteiroLiveCoachCabineIa({
+      clienteNome: appContexto.clienteNome,
+      sexo: sexoClienteAtivo,
+      resumoAreasHoje: estrategiaLocal.resumoAreasHoje,
+      estrategia: estrategiaLocal,
+      contextoAtendi,
+      forcar: forcarIa
+    });
+
+    if (!grupoAtivo || grupoAtivo.key !== chaveMomento) return;
+    const falaIaLimpa = String(roteiroIa?.fala || "").trim();
+    if (!falaCabineEhSegura(falaIaLimpa, appContexto.clienteNome)) {
+      throw new Error("Fala descartada pela trava anti-alucinação");
+    }
+
+    liveCoachEstado.roteiro = roteiroIa;
+    liveCoachEstado.modo = "roteiro";
+    liveCoachEstado.ofertaAtiva = roteiroIa.ofertaPrincipal;
+    liveCoachEstado.falaAtual = falaIaLimpa;
+    registrarEventoTimelineCoach("inicial_ia");
+    renderizarLiveCoachCabine();
+  } catch (err) {
+    console.warn("[LiveCoach] Usando fala local:", err?.message || err);
+    if (!grupoAtivo || grupoAtivo.key !== chaveMomento) return;
+    liveCoachEstado.roteiro = estrategiaLocal;
+    liveCoachEstado.modo = "roteiro";
+    liveCoachEstado.ofertaAtiva = estrategiaLocal.ofertaPrincipal;
+    liveCoachEstado.falaAtual = estrategiaLocal.fala || "";
+    registrarEventoTimelineCoach("inicial_local");
+    renderizarLiveCoachCabine();
+  }
+
+  // Liga a escuta ao vivo apenas DEPOIS que a fala inicial já está estável na tela
+  iniciarEscutaLiveCoach();
 }
 
 // ================= INICIAR ATENDIMENTO NA CABINE =================
@@ -846,18 +1351,27 @@ async function iniciarAtendimentoGrupo(grupo) {
   }
 
   iniciarCronometroCabine(grupo.metaMin);
+  atualizarEstadoBotaoFinalizarCabine();
 
   // Renderiza saldos iniciais e formulários imediatamente (0ms)
-  ultimaAssinaturaOfertaIa = "";
+  resetarLiveCoachCabine();
   renderizarSaldosCabine([]);
   renderizarFormulariosCabine(grupo.servicosUnificados, []);
-  if (elCardOfertas && elOfertasTexto) {
-    if (grupo.isAvaliacao) {
-      elCardOfertas.style.display = "none";
-    } else {
-      elOfertasTexto.innerHTML = `<em style="color:#92400e;">Analisando histórico e áreas da cliente...</em>`;
-      elCardOfertas.style.display = "flex";
+  atualizarEstadoBotaoFinalizarCabine();
+  if (elAtendCardOfertas && !grupo.isAvaliacao && !gruposComOrcamentoLancado.has(grupo.key)) {
+    const elFase = document.getElementById("cab-coach-fase-pill");
+    const elOQue = document.getElementById("cab-coach-o-que");
+    const elPorQue = document.getElementById("cab-coach-por-que");
+    const elFala = document.getElementById("cab-coach-fala");
+    if (elFase) {
+      elFase.className = "cab-coach-fase-pill";
+      elFase.textContent = "✨ Preparando oferta...";
     }
+    if (elOQue) elOQue.textContent = "Analisando perfil da cliente...";
+    const elPorQueRow = document.getElementById("cab-coach-por-que-row");
+    if (elPorQue) elPorQue.textContent = "";
+    if (elPorQueRow) elPorQueRow.style.display = "none";
+    if (elFala) elFala.textContent = "Preparando o que falar...";
   }
 
   // Carrega histórico de parâmetros na coluna esquerda
@@ -889,15 +1403,14 @@ async function iniciarAtendimentoGrupo(grupo) {
         .then(dados => {
           if (!grupoAtivo || grupoAtivo.key !== grupo.key) return;
           if (dados?.sexo) sexoClienteAtivo = normalizarSexo(dados.sexo);
-        })
-        .catch(() => {})
-    );
-
-    promessasContexto.push(
-      buscarVendasPlanosClienteApi(state.currentToken, grupo.codCliente, state.currentCodEstab)
-        .then(pacotes => {
-          if (!grupoAtivo || grupoAtivo.key !== grupo.key) return;
-          if (Array.isArray(pacotes)) state.todosPacotesCliente = pacotes;
+          const telCadastro = dados?.celular || dados?.tel_celular || dados?.fone_celular || dados?.telefone || dados?.tel_residencial || dados?.fone || dados?.whatsapp || "";
+          if (telCadastro && state.selectedAppointment && !state.selectedAppointment.telefone) {
+            state.selectedAppointment.telefone = String(telCadastro).trim();
+          }
+          const emailCadastro = dados?.email || dados?.e_mail || "";
+          if (emailCadastro && state.selectedAppointment && !state.selectedAppointment.email) {
+            state.selectedAppointment.email = String(emailCadastro).trim();
+          }
         })
         .catch(() => {})
     );
@@ -905,26 +1418,61 @@ async function iniciarAtendimentoGrupo(grupo) {
     renderizarHistoricoEsquerda([]);
   }
 
-  // Busca saldos de todos os planos agendados hoje em paralelo
+  // Busca TODOS os pacotes da cliente + saldos de hoje + saldos de pacotes adicionais (visão 360° idêntica ao sidepanel)
   const agsComOrc = grupo.agendamentos.filter(a => a.codOrcamento);
-  if (agsComOrc.length > 0 && state.currentToken) {
+  if (state.currentToken && (agsComOrc.length > 0 || grupo.codCliente)) {
+    const pSaldosAgendados = agsComOrc.length > 0
+      ? Promise.all(agsComOrc.map(a =>
+          buscarSaldoVendaPlanoApi(state.currentToken, a.codOrcamento, a.codPlano, a.idGeinfo, state.currentCodEstab)
+        )).then(resps => resps.flat().filter(Boolean)).catch(() => [])
+      : Promise.resolve([]);
+
+    const pTodosPacotes = grupo.codCliente
+      ? buscarVendasPlanosClienteApi(state.currentToken, grupo.codCliente, state.currentCodEstab).catch(() => [])
+      : Promise.resolve([]);
+
     promessasContexto.push(
-      Promise.all(agsComOrc.map(a =>
-        buscarSaldoVendaPlanoApi(state.currentToken, a.codOrcamento, a.codPlano, a.idGeinfo, state.currentCodEstab)
-      )).then(resps => {
+      Promise.all([pSaldosAgendados, pTodosPacotes]).then(async ([saldosAgendados, vendasCliente]) => {
         if (!grupoAtivo || grupoAtivo.key !== grupo.key) return;
-        const saldos = resps.flat().filter(Boolean);
-        saldosAtivosCabine = saldos;
-        state.todosSaldosCliente = saldos;
-        renderizarSaldosCabine(saldos);
+
+        const listaPacotes = Array.isArray(vendasCliente) ? vendasCliente : [];
+        state.todosPacotesCliente = listaPacotes;
+
+        let saldosFinais = [...saldosAgendados];
+        renderizarSaldosCabine(saldosFinais);
+
+        // Busca saldos dos demais pacotes ativos/pendentes (ignora cancelados e limita a 5 para não gerar rajada de requisições)
+        const orcsAdicionais = listaPacotes
+          .filter(p => {
+            if (!p.cod_orcamento) return false;
+            if (agsComOrc.some(a => String(a.codOrcamento) === String(p.cod_orcamento))) return false;
+            const st = String(p.stOrc || p.status || "").toLowerCase();
+            if (st.includes("cancel")) return false;
+            return true;
+          })
+          .slice(0, 5);
+
+        if (orcsAdicionais.length > 0) {
+          const respsExtras = await Promise.all(orcsAdicionais.map(p =>
+            buscarSaldoVendaPlanoApi(state.currentToken, p.cod_orcamento, p.cod_plano || 0, p.id_geinfo, state.currentCodEstab)
+              .catch(() => [])
+          ));
+          if (!grupoAtivo || grupoAtivo.key !== grupo.key) return;
+          const saldosExtras = respsExtras.flat().filter(Boolean);
+          saldosFinais.push(...saldosExtras);
+        }
+
+        saldosAtivosCabine = saldosFinais;
+        state.todosSaldosCliente = saldosFinais;
+        renderizarSaldosCabine(saldosFinais);
       }).catch(() => {})
     );
   }
 
-  // Aguarda TODAS as fontes de dados terminarem juntas e dispara a IA UMA ÚNICA VEZ
+  // Aguarda TODAS as fontes de dados terminarem juntas e dispara a IA 360° completa
   Promise.allSettled(promessasContexto).then(() => {
     if (!grupoAtivo || grupoAtivo.key !== grupo.key) return;
-    atualizarOfertasCabine(true);
+    atualizarOfertasCabine();
   });
 }
 
@@ -932,6 +1480,7 @@ function voltarParaFila() {
   salvarRascunhoCabine();
   cancelarGravacaoCabine();
   pararCronometroCabine();
+  resetarLiveCoachCabine();
   grupoAtivo = null;
   historicoLaserAtivo = [];
 
@@ -1582,6 +2131,19 @@ function coletarParametrosCabine() {
 // ================= FINALIZAR ATENDIMENTO (UNIFICANDO TODOS OS PLANOS) =================
 async function finalizarAtendimentoCabine() {
   if (!grupoAtivo || finalizando) return;
+
+  // Regra obrigatória: só libera a finalização se o orçamento da sessão foi lançado
+  if (!gruposComOrcamentoLancado.has(grupoAtivo.key)) {
+    if (elAtendStatusSalvar) {
+      elAtendStatusSalvar.style.display = "block";
+      elAtendStatusSalvar.className = "cabine-save-banner status-error";
+      elAtendStatusSalvar.textContent = "🔒 Obrigatório: lance o orçamento desta sessão antes de finalizar o atendimento.";
+      elAtendStatusSalvar.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    elBtnLancarOrcamentoFooter?.click();
+    return;
+  }
+
   finalizando = true;
 
   const isAvaliacao = Boolean(grupoAtivo.isAvaliacao);
@@ -1655,7 +2217,7 @@ async function finalizarAtendimentoCabine() {
         finalizando = false;
         if (elBtnFinalizar) {
           elBtnFinalizar.disabled = false;
-          elBtnFinalizar.textContent = "✅ Finalizar Atendimento & Liberar Cabine";
+          elBtnFinalizar.textContent = "✅ Finalizar Atendimento";
         }
         if (elAtendStatusSalvar) {
           elAtendStatusSalvar.style.display = "block";
@@ -1730,32 +2292,85 @@ async function finalizarAtendimentoCabine() {
     finalizando = false;
     if (elBtnFinalizar) {
       elBtnFinalizar.disabled = false;
-      elBtnFinalizar.textContent = "✅ Finalizar Atendimento & Liberar Cabine";
+      elBtnFinalizar.textContent = "✅ Finalizar Atendimento";
     }
 
     if (falhas === 0) {
-      // Captura o áudio imediatamente (libera o microfone em <50ms) e envia ao Drive em segundo plano
-      // para não travar a tela da aplicadora enquanto sobe o arquivo.
-      const capturaAudio = await capturarBlobGravacaoAtual();
-      if (capturaAudio) {
-        const codsAg = agsAlvo.map(a => String(a.codConsulta || a.id || "").trim()).filter(Boolean);
-        const nomeUnidadeAtual = String(
-          state.currentClinicaNome ||
-          elUnidadeNome?.textContent ||
-          `Unidade ${state.currentCodEstab || "1"}`
-        ).trim();
-        const metaAudio = {
-          unidade: nomeUnidadeAtual,
-          codCliente: grupoAtivo.codCliente,
-          nomeCliente: grupoAtivo.clienteNome,
-          data: obterDataHojeIso(),
-          horario: grupoAtivo.horaIni,
-          codsAgendamento: codsAg
-        };
-        enviarBlobGravacaoParaDrive(capturaAudio, metaAudio).catch(() => {});
-      }
+      // Snapshot da telemetria ANTES de resetar o Live Coach para envio assíncrono ao Atendi
+      const codsAg = agsAlvo.map(a => String(a.codConsulta || a.id || "").trim()).filter(Boolean);
+      const orcInfo = orcamentoLancadoPorGrupo.get(grupoAtivo.key) || {};
+      const payloadTelemetriaCabine = {
+        applicator_name: state.currentUserName || "Aplicadora",
+        applicator_belle_code:
+          state.currentUserData?.cod_usuario ||
+          state.currentUserData?.login ||
+          state.currentCodUsuario ||
+          null,
+        client_name: grupoAtivo.clienteNome || "Cliente",
+        client_phone: state.selectedAppointment?.telefone || agsAlvo[0]?.telefone || null,
+        client_belle_id: grupoAtivo.codCliente ? String(grupoAtivo.codCliente) : null,
+        belle_appointment_ids: codsAg,
+        room_name: grupoAtivo.salaPrincipal || null,
+        session_status: isAvaliacao ? "avaliacao" : "finalizado",
+        started_at: sessaoInicioMs ? new Date(sessaoInicioMs).toISOString() : null,
+        finished_at: new Date().toISOString(),
+        duration_seconds: elapsedSec,
+        target_minutes: Number(grupoAtivo.metaMin || 15),
+        areas_planned: (grupoAtivo.servicosUnificados || []).map(s => s.nome || s.servico).filter(Boolean),
+        areas_done: areasRealizadas.map(p => p.nomeArea).filter(Boolean),
+        had_evolution_warning: Boolean(possuiSemEvolucao),
+        cycle_phase: liveCoachEstado.ofertaAtiva?.tipoFase || liveCoachEstado.estrategia?.faseCiclo || null,
+        ai_suggested_offer: liveCoachEstado.ofertaAtiva || liveCoachEstado.roteiro?.ofertaPrincipal || null,
+        coach_timeline: Array.isArray(liveCoachEstado.timeline) ? [...liveCoachEstado.timeline] : [],
+        transcript: (liveCoachAudio.transcricaoCompleta || liveCoachAudio.transcricaoFinal || "").trim() || null,
+        opportunity_id: orcInfo.opportunityId || null,
+        contact_id: orcInfo.contactId || null,
+        launched_offer_title: orcInfo.titulo || null,
+        launched_offer_value: Number(orcInfo.valorNumerico || 0),
+        launched_offer_summary: orcInfo.resumoConversa || null
+      };
 
-      if (grupoAtivo?.key) rascunhoCabinePorGrupo.delete(grupoAtivo.key);
+      const nomeUnidadeAtual = String(
+        state.currentClinicaNome ||
+        elUnidadeNome?.textContent ||
+        `Unidade ${state.currentCodEstab || "1"}`
+      ).trim();
+      const metaAudio = {
+        unidade: nomeUnidadeAtual,
+        codCliente: grupoAtivo.codCliente,
+        nomeCliente: grupoAtivo.clienteNome,
+        data: obterDataHojeIso(),
+        horario: grupoAtivo.horaIni,
+        codsAgendamento: codsAg
+      };
+
+      resetarLiveCoachCabine();
+      // Captura o áudio imediatamente (libera o microfone em <50ms) e envia sessão + áudio em segundo plano
+      const capturaAudio = await capturarBlobGravacaoAtual();
+      (async () => {
+        try {
+          const resSessao = await registrarSessaoCabineNoAtendi(payloadTelemetriaCabine).catch((err) => {
+            console.warn("[Cabine -> Atendi] Falha ao registrar sessão:", err);
+            return null;
+          });
+          if (capturaAudio) {
+            const resDrive = await enviarBlobGravacaoParaDrive(capturaAudio, metaAudio).catch(() => null);
+            if (resSessao?.id && resDrive?.ok && (resDrive.url || resDrive.fileId)) {
+              await anexarAudioSessaoCabineNoAtendi(resSessao.id, {
+                url: resDrive.url || "",
+                fileId: resDrive.fileId || ""
+              }).catch(() => {});
+            }
+          }
+        } catch (err) {
+          console.warn("[Cabine -> Atendi] Erro assíncrono na telemetria:", err);
+        }
+      })();
+
+      if (grupoAtivo?.key) {
+        rascunhoCabinePorGrupo.delete(grupoAtivo.key);
+        orcamentoLancadoPorGrupo.delete(grupoAtivo.key);
+      }
       playChime("finish");
       voltarParaFila();
       await carregarAgendaCabine();
@@ -1909,6 +2524,32 @@ async function carregarAgendaCabine() {
 
 async function inicializarCabine() {
   iniciarRelogio();
+  inicializarModalLancamentoOrcamento();
+
+  // Pré-carrega em background o catálogo, campanha e playbook oficial do AtendiAi MCP
+  carregarContextoComercialAtendi().catch(() => {});
+
+  // Botão do rodapé fixo: pausa a escuta do Coach para o microfone do modal ficar 100% livre
+  elBtnLancarOrcamentoFooter?.addEventListener("click", () => {
+    pausarEscutaLiveCoachTemporariamente();
+    const ofertaAtiva = obterOfertaAtivaDoCoach();
+    const ofertasLista = obterListaOfertasDoCoach();
+    abrirModalLancamentoOrcamento({
+      sugestaoInicial: ofertaAtiva?.titulo || "",
+      ofertas: ofertasLista
+    });
+  });
+
+  // Retoma a escuta ao vivo se o modal de orçamento for fechado sem lançar
+  const retomarSeAindaEmSessao = () => {
+    if (grupoAtivo && gruposComOrcamentoLancado.has(grupoAtivo.key)) return;
+    setTimeout(() => retomarEscutaLiveCoach(), 250);
+  };
+  document.getElementById("btn-fechar-modal-orcamento")?.addEventListener("click", retomarSeAindaEmSessao);
+  document.getElementById("btn-fechar-cancelar-orcamento")?.addEventListener("click", retomarSeAindaEmSessao);
+  document.getElementById("modal-lancar-orcamento")?.addEventListener("click", (e) => {
+    if (e.target?.id === "modal-lancar-orcamento") retomarSeAindaEmSessao();
+  });
 
   try {
     const saved = await chrome.storage.local.get(["cabine_sala_selecionada"]);

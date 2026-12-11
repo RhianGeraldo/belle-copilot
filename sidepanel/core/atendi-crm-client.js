@@ -1,12 +1,20 @@
 /**
- * BELLE COPILOT - INTEGRAÇÃO CRM ATENDI (MCP CLIENT)
- * Envia orçamentos e oportunidades criadas na maca diretamente para o Atendi CRM
+ * BELLE COPILOT - INTEGRAÇÃO CRM ATENDI (API REST /api/crm/cards)
+ * Envia orçamentos e oportunidades criadas na cabine diretamente para o funil de Revenda no Atendi CRM.
  */
 
 import { state } from './state.js';
 
+const ATENDI_CRM_CARDS_ENDPOINT = "https://atendiai.vercel.app/api/crm/cards";
+const ATENDI_CABIN_SESSIONS_ENDPOINT = "https://atendiai.vercel.app/api/cabin/sessions";
 const ATENDI_MCP_ENDPOINT = "https://atendiai.vercel.app/api/mcp";
-const ATENDI_MCP_TOKEN = "atendi_mcp_live_b68594087b29c17a3cd6d1a505d9d9d8421fe09a7bde91efeb6ba5c2beb9b244";
+const ATENDI_API_TOKEN = "atendi_mcp_live_b68594087b29c17a3cd6d1a505d9d9d8421fe09a7bde91efeb6ba5c2beb9b244";
+
+// Funil e etapa oficiais de Revenda (Cabine) no Atendi CRM
+const ATENDI_PIPELINE_ID = "0150a619-958a-4c98-83c9-2aed6b2e3fa4";
+const ATENDI_STAGE_ID_ORCAMENTO = "aba63613-b95e-4dd4-9f4c-3c1fdd6048b2";
+const ATENDI_FUNIL_NOME = "Revenda";
+const ATENDI_ETAPA_NOME = "Orçamento Gerado";
 
 // Mapeamento das unidades conhecidas da rede
 const MAPEAMENTO_UNIDADES = {
@@ -18,10 +26,8 @@ const MAPEAMENTO_UNIDADES = {
   "serra": "3141d1b4-bf15-439a-8c69-88c6d848cd90"
 };
 
-const ID_ETAPA_ORCAMENTO_GERADO = "21a431d4-13ec-42bf-97c7-b9bdb3f2a764";
-
 /**
- * Invoca uma ferramenta exposta no endpoint MCP do Atendi
+ * Invoca uma ferramenta exposta no endpoint MCP do Atendi (mantido para compatibilidade)
  */
 export async function chamarFerramentaAtendiMcp(toolName, args = {}) {
   const payload = {
@@ -37,7 +43,7 @@ export async function chamarFerramentaAtendiMcp(toolName, args = {}) {
   const res = await fetch(ATENDI_MCP_ENDPOINT, {
     method: "POST",
     headers: {
-      "Authorization": `Bearer ${ATENDI_MCP_TOKEN}`,
+      "Authorization": `Bearer ${ATENDI_API_TOKEN}`,
       "Content-Type": "application/json"
     },
     body: JSON.stringify(payload)
@@ -112,11 +118,12 @@ function resolverUnidadeAtendi() {
 }
 
 /**
- * Cria ou localiza o contato no Atendi e cria a oportunidade no funil de Vendas
+ * Cria o card (oportunidade + contato) diretamente no Atendi CRM via API REST /api/crm/cards
  */
 export async function registrarOportunidadeNoAtendiCrm({
   clienteNome = "Cliente",
   telefone = "",
+  email = "",
   nomePlano = "Orçamento Laser",
   valorEstimado = 0,
   condicaoPagamento = "",
@@ -127,68 +134,28 @@ export async function registrarOportunidadeNoAtendiCrm({
   aplicadoraNome = ""
 }) {
   const { uuid: unidadeId, nome: unidadeNomeOficial } = resolverUnidadeAtendi();
-  const telLimpo = String(telefone || "").replace(/\D/g, "");
-  
-  // Nome da profissional / aplicadora logada
   const nomeAplicadoraFinal = (aplicadoraNome || state.currentUserName || "Aplicadora").trim();
 
-  let telFormatado = telLimpo;
-  if (telLimpo.length >= 10 && telLimpo.length <= 11) {
-    telFormatado = `55${telLimpo}`;
+  // Normaliza telefone mantendo apenas dígitos (remove prefixo 55 se vier com 12-13 dígitos para casar com formato DDD+Número)
+  let telLimpo = String(telefone || "").replace(/\D/g, "");
+  if (telLimpo.length >= 12 && telLimpo.startsWith("55")) {
+    telLimpo = telLimpo.slice(2);
   }
 
-  let contatoId = null;
-
-  // 1. Tenta consultar contato existente por telefone
-  if (telFormatado) {
-    try {
-      const respContato = await chamarFerramentaAtendiMcp("consultar_contato", { telefone: telFormatado });
-      if (respContato?.contato?.id) {
-        contatoId = respContato.contato.id;
-      }
-    } catch (e) {
-      console.log("[Atendi CRM] Contato não localizado por telefone, criando novo...");
-    }
-  }
-
-  // 2. Se não encontrou, cria novo contato
-  if (!contatoId) {
-    try {
-      const dadosNovo = await chamarFerramentaAtendiMcp("criar_contato", {
-        nome: clienteNome,
-        telefone: telFormatado || "5500000000000",
-        unidade_id: unidadeId,
-        origem: "Belle Copilot",
-        detalhes_origem: `Atendimento a laser na cabine por ${nomeAplicadoraFinal}`,
-        observacoes: `👤 Cliente: ${clienteNome} | 👩‍⚕️ Aplicadora: ${nomeAplicadoraFinal} | Relato da Cabine: ${resumoMaca || relatoTexto}`
-      });
-      contatoId = dadosNovo?.contato?.id || dadosNovo?.id;
-    } catch (errCriar) {
-      console.warn("[Atendi CRM] Erro ao criar contato no Atendi:", errCriar);
-    }
-  }
-
-  if (!contatoId) {
-    throw new Error("Não foi possível vincular o contato no Atendi CRM.");
-  }
-
-  // 3. Cria a Oportunidade na etapa 'Orçamento Gerado' com VALOR TOTAL CHEIO
+  // Calcula valor total cheio
   let valorNumerico = 0;
   if (typeof valorEstimado === "number" && !isNaN(valorEstimado)) {
     valorNumerico = valorEstimado;
   } else if (typeof valorEstimado === "string") {
     const strVal = valorEstimado.trim();
-    // Verifica se veio algo como "12x 89,90" ou "12 vezes de 89.90"
     const matchParcelas = strVal.match(/(\d{1,2})\s*(?:x|vezes(?:\s*de)?)\s*(?:R\$\s*)?(\d+(?:[.,]\d{1,2})?)/i);
     if (matchParcelas) {
       const qtd = parseInt(matchParcelas[1], 10) || 1;
       const valorUnit = parseFloat(matchParcelas[2].replace(",", ".")) || 0;
       valorNumerico = Math.round(qtd * valorUnit * 100) / 100;
     } else {
-      // Formato brasileiro "1.078,80" ou americano "1078.80"
       let limpo = strVal.replace(/[^\d,\.]/g, "");
       if (limpo.includes(",") && limpo.includes(".")) {
-        // Ex: 1.078,80 -> remove ponto de milhar e troca vírgula por ponto
         limpo = limpo.replace(/\./g, "").replace(",", ".");
       } else if (limpo.includes(",")) {
         limpo = limpo.replace(",", ".");
@@ -197,7 +164,7 @@ export async function registrarOportunidadeNoAtendiCrm({
     }
   }
 
-  // Fallback: se o relato ou resumo tiver padrão "12 vezes de 89,90" e o valorNumerico for baixo (ex: só o 89.90)
+  // Fallback: se o relato mencionar parcelas (ex: "12x de 89,90") e o valor extraído for apenas 1 parcela
   if (relatoTexto || resumoMaca) {
     const textoAnalise = `${relatoTexto || ""} ${resumoMaca || ""}`;
     const matchRelatoParcela = textoAnalise.match(/(\d{1,2})\s*(?:x|vezes(?:\s*de)?)\s*(?:R\$\s*)?(\d+(?:[.,]\d{1,2})?)/i);
@@ -205,7 +172,6 @@ export async function registrarOportunidadeNoAtendiCrm({
       const qtd = parseInt(matchRelatoParcela[1], 10) || 1;
       const valorUnit = parseFloat(matchRelatoParcela[2].replace(",", ".")) || 0;
       const totalCalculado = Math.round(qtd * valorUnit * 100) / 100;
-      // Se o valor extraído for apenas o valor da parcela individual, multiplica para valor total cheio
       if (totalCalculado > 0 && (valorNumerico === 0 || Math.abs(valorNumerico - valorUnit) < 0.05)) {
         valorNumerico = totalCalculado;
       }
@@ -213,15 +179,15 @@ export async function registrarOportunidadeNoAtendiCrm({
   }
 
   let nomeBaseOportunidade = String(nomePlano || "Orçamento").trim();
-  // Remove se já vier prefixado com Cabine para não duplicar
   nomeBaseOportunidade = nomeBaseOportunidade.replace(/^cabine\s*[-–—:]\s*/i, "").trim();
 
   const primeiroNome = clienteNome ? clienteNome.split(" ")[0].trim() : "Cliente";
   const tituloOportunidade = `Cabine - ${nomeBaseOportunidade} — ${primeiroNome}`;
 
-  // Monta observação estruturada rica e profissional para a oportunidade
+  // Monta observação estruturada para o card no CRM
   const partesObs = [];
   partesObs.push(`📍 Oportunidade gerada na Cabine (Belle Copilot)`);
+  partesObs.push(`• Unidade: ${unidadeNomeOficial || "Unidade"}`);
   partesObs.push(`• Cliente: ${clienteNome}`);
   partesObs.push(`• Aplicadora: ${nomeAplicadoraFinal}`);
   partesObs.push(`• Plano / Procedimento: ${nomeBaseOportunidade}`);
@@ -242,39 +208,262 @@ export async function registrarOportunidadeNoAtendiCrm({
   }
   const observacoesOportunidade = partesObs.join("\n");
 
-  const oportunidadeResp = await chamarFerramentaAtendiMcp("criar_oportunidade", {
-    contato_id: contatoId,
-    unidade_id: unidadeId,
-    etapa_id: ID_ETAPA_ORCAMENTO_GERADO,
-    titulo: tituloOportunidade,
-    valor: valorNumerico,
-    observacoes: observacoesOportunidade
+  const unidadeTag = String(unidadeNomeOficial || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+
+  const contactPayload = {
+    name: String(clienteNome || "Cliente").trim(),
+    source: "Belle Copilot - Cabine",
+    tags: ["cabine", "revenda", ...(unidadeTag ? [unidadeTag] : [])]
+  };
+  if (telLimpo.length >= 10) {
+    contactPayload.phone = telLimpo;
+  }
+  if (email && String(email).includes("@")) {
+    contactPayload.email = String(email).trim();
+  }
+
+  const aplicadoraBelleCode = String(
+    state.currentUserData?.cod_usuario ||
+    state.currentUserData?.login ||
+    state.currentCodUsuario ||
+    ""
+  ).trim() || null;
+
+  const bodyPayload = {
+    pipeline_id: ATENDI_PIPELINE_ID,
+    stage_id: ATENDI_STAGE_ID_ORCAMENTO,
+    unit_id: unidadeId,
+    unit_name: unidadeNomeOficial,
+    owner_belle_code: aplicadoraBelleCode,
+    owner_name: nomeAplicadoraFinal,
+    title: tituloOportunidade,
+    value: valorNumerico,
+    notes: observacoesOportunidade,
+    avoid_duplicate: true,
+    update_if_duplicate: true,
+    contact: contactPayload
+  };
+
+  const res = await fetch(ATENDI_CRM_CARDS_ENDPOINT, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${ATENDI_API_TOKEN}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(bodyPayload)
   });
 
-  // 4. Salva também o relato da cabine como anotação interna no histórico do contato
-  if (contatoId && relatoObservacao) {
-    try {
-      await chamarFerramentaAtendiMcp("adicionar_nota_contato", {
-        contato_id: contatoId,
-        nota: `📍 Conversa na Cabine (Belle Copilot):\n• Aplicadora: ${nomeAplicadoraFinal}\n• Plano: ${nomeBaseOportunidade}\n• Valor: ${valorNumerico > 0 ? valorNumerico.toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) : "A definir"}\n• Relato da Aplicadora: "${relatoObservacao}"`
-      });
-    } catch (eNota) {
-      console.warn("[Atendi CRM] Nota no contato não registrada:", eNota);
-    }
+  const rawText = await res.text();
+  let respJson = null;
+  try {
+    respJson = rawText ? JSON.parse(rawText) : null;
+  } catch (e) {
+    respJson = null;
+  }
+
+  if (!res.ok) {
+    const detalhe = respJson?.error || respJson?.message || rawText || `HTTP ${res.status}`;
+    throw new Error(`Falha ao criar card no Atendi CRM (${res.status}): ${detalhe}`);
   }
 
   return {
     sucesso: true,
-    contatoId,
-    oportunidadeId: oportunidadeResp?.oportunidade?.id || oportunidadeResp?.id,
+    atualizadoExistente: Boolean(respJson?.updated),
+    contatoId: respJson?.contact?.id || respJson?.contact_id || respJson?.data?.contact_id || null,
+    oportunidadeId: respJson?.opportunity?.id || respJson?.id || respJson?.card?.id || respJson?.data?.id || null,
     titulo: tituloOportunidade,
     valorNumerico,
-    valorFormatado: valorNumerico > 0 
+    valorFormatado: valorNumerico > 0
       ? valorNumerico.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })
       : "A definir",
-    funilNome: "Vendas",
-    etapaNome: "Orçamento Gerado",
-    unidadeNome: unidadeNomeOficial || "Linhares",
+    funilNome: respJson?.pipeline?.name || ATENDI_FUNIL_NOME,
+    etapaNome: respJson?.stage?.name || ATENDI_ETAPA_NOME,
+    unidadeNome: unidadeNomeOficial || "Aracruz",
     aplicadoraNome: nomeAplicadoraFinal
   };
+}
+
+/**
+ * Envia a telemetria completa da sessão da cabine (transcrição, linha do tempo da IA,
+ * tempo em cabine, áreas e vínculo com a oportunidade CRM) para auditoria no Atendi.
+ */
+export async function registrarSessaoCabineNoAtendi(payload = {}) {
+  const { uuid: unidadeId, nome: unidadeNomeOficial } = resolverUnidadeAtendi();
+  const aplicadoraNome = String(payload.applicator_name || state.currentUserName || "Aplicadora").trim();
+  const aplicadoraBelleCode = String(
+    payload.applicator_belle_code ||
+    state.currentUserData?.cod_usuario ||
+    state.currentUserData?.login ||
+    state.currentCodUsuario ||
+    ""
+  ).trim() || null;
+
+  const body = {
+    unit_id: unidadeId,
+    unit_name: unidadeNomeOficial || payload.unit_name || null,
+    applicator_name: aplicadoraNome,
+    applicator_belle_code: aplicadoraBelleCode,
+    ...payload
+  };
+
+  const res = await fetch(ATENDI_CABIN_SESSIONS_ENDPOINT, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${ATENDI_API_TOKEN}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(body)
+  });
+
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(json?.error || `HTTP ${res.status} ao salvar sessão da cabine`);
+  }
+  return json;
+}
+
+/**
+ * Anexa a URL do áudio salvo no Google Drive à sessão da cabine já criada no Atendi.
+ */
+export async function anexarAudioSessaoCabineNoAtendi(sessionId, { url = "", fileId = "" } = {}) {
+  if (!sessionId || (!url && !fileId)) return null;
+  const res = await fetch(`${ATENDI_CABIN_SESSIONS_ENDPOINT}/${encodeURIComponent(sessionId)}`, {
+    method: "PATCH",
+    headers: {
+      "Authorization": `Bearer ${ATENDI_API_TOKEN}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      audio_drive_url: url || null,
+      audio_drive_file_id: fileId || null
+    })
+  });
+  return res.json().catch(() => null);
+}
+
+// ================= CONTEXTO COMERCIAL AO VIVO (MCP ATENDIAI) =================
+const ATENDI_CONTEXTO_STORAGE_KEY = "belle_atendi_contexto_comercial_v1";
+const ATENDI_CONTEXTO_TTL_MS = 30 * 60 * 1000; // 30 minutos
+let contextoComercialMemoria = null;
+let promessaContextoEmAndamento = null;
+
+function extrairSecaoPlaybook(textoCompleto, tituloSecao) {
+  if (!textoCompleto || typeof textoCompleto !== "string") return "";
+  const idx = textoCompleto.indexOf(tituloSecao);
+  if (idx < 0) return "";
+  const resto = textoCompleto.slice(idx);
+  const proxSecao = resto.slice(tituloSecao.length).search(/\n\[CATEGORIA:/);
+  return proxSecao > 0 ? resto.slice(0, tituloSecao.length + proxSecao).trim() : resto.trim();
+}
+
+/**
+ * Carrega e faz cache do contexto comercial oficial da empresa direto do MCP do AtendiAi:
+ * - Base da Empresa (serviços, pagamento, ética, campanhas vigentes)
+ * - Estratégia de Vendas (campanha ativa, brinde oficial, cross-sell)
+ * - Catálogo de Serviços Ativos (combos, áreas, parcelas, sales_pitch)
+ * - Playbook de Contorno de Objeções
+ */
+export async function carregarContextoComercialAtendi({ forcar = false } = {}) {
+  const agora = Date.now();
+
+  if (!forcar && contextoComercialMemoria && (agora - contextoComercialMemoria.carregadoEm) < ATENDI_CONTEXTO_TTL_MS) {
+    return contextoComercialMemoria;
+  }
+
+  if (!forcar) {
+    try {
+      const raw = sessionStorage.getItem(ATENDI_CONTEXTO_STORAGE_KEY);
+      if (raw) {
+        const cached = JSON.parse(raw);
+        if (cached && cached.carregadoEm && (agora - cached.carregadoEm) < ATENDI_CONTEXTO_TTL_MS) {
+          contextoComercialMemoria = cached;
+          return cached;
+        }
+      }
+    } catch (e) {}
+  }
+
+  if (promessaContextoEmAndamento && !forcar) {
+    return promessaContextoEmAndamento;
+  }
+
+  promessaContextoEmAndamento = (async () => {
+    try {
+      const [resBase, resEstrategia, resCatalogo, resPlaybook] = await Promise.allSettled([
+        chamarFerramentaAtendiMcp("consultar_base_ia_empresa", {}),
+        chamarFerramentaAtendiMcp("consultar_estrategia_vendas", {}),
+        chamarFerramentaAtendiMcp("listar_servicos_catalogo", { somente_ativos: true }),
+        chamarFerramentaAtendiMcp("consultar_playbook", {})
+      ]);
+
+      const baseRaw = resBase.status === "fulfilled" ? resBase.value : null;
+      const estrategiaRaw = resEstrategia.status === "fulfilled" ? resEstrategia.value : null;
+      const catalogoRaw = resCatalogo.status === "fulfilled" ? resCatalogo.value : null;
+      const playbookRaw = resPlaybook.status === "fulfilled" ? resPlaybook.value : null;
+
+      const baseEmp = baseRaw?.base_empresa || {};
+      const campanhasVigentes = Array.isArray(baseRaw?.skills_e_campanhas)
+        ? baseRaw.skills_e_campanhas.filter(c => c.ativa || c.status === "vigente").map(c => ({
+            titulo: c.titulo,
+            inicio: c.inicio,
+            fim: c.fim,
+            gatilho: c.gatilho
+          }))
+        : [];
+
+      const servicosAtivos = Array.isArray(catalogoRaw?.servicos)
+        ? catalogoRaw.servicos.map(s => ({
+            nome: s.name,
+            papel: s.strategic_role,
+            areas: Array.isArray(s.areas) ? s.areas : [],
+            sessoes: s.sessions_count || 10,
+            parcelamento: s.installment_text || "",
+            brinde: s.bonus_gift || "",
+            pitch: s.sales_pitch || ""
+          }))
+        : [];
+
+      const playbookTexto = String(playbookRaw?.playbook_resumo || "");
+      const playbookObjecoes = extrairSecaoPlaybook(playbookTexto, "[CATEGORIA: SCRIPTS DE CONTORNO DE OBJEÇÕES]");
+      const playbookPrecos = extrairSecaoPlaybook(playbookTexto, "[CATEGORIA: REGRAS DE PREÇOS & CONDIÇÕES COMERCIAIS]");
+
+      const consolidado = {
+        conectado: Boolean(baseRaw || estrategiaRaw || catalogoRaw || playbookRaw),
+        carregadoEm: Date.now(),
+        empresa: estrategiaRaw?.empresa || "Rede Estética & Laser",
+        campanhaAtiva: estrategiaRaw?.campanha_ativa || "",
+        brindeOficial: estrategiaRaw?.brinde_oficial_fechamento || "",
+        descontoCrossSell: estrategiaRaw?.desconto_cross_sell_percentual ?? null,
+        diretrizesVenda: estrategiaRaw?.diretrizes_venda_consultiva || "",
+        servicosAtendidos: baseEmp.servicos_atendidos || "",
+        servicosNaoAtendidos: baseEmp.servicos_nao_atendidos || "",
+        regrasPagamento: baseEmp.regras_pagamento || "",
+        eticaProibicoes: baseEmp.etica_e_proibicoes || "",
+        tomDeVoz: baseEmp.tom_de_voz || "",
+        campanhasVigentes,
+        servicosAtivos,
+        playbookObjecoes: playbookObjecoes.slice(0, 7000),
+        playbookPrecos: playbookPrecos.slice(0, 2000)
+      };
+
+      contextoComercialMemoria = consolidado;
+      try {
+        sessionStorage.setItem(ATENDI_CONTEXTO_STORAGE_KEY, JSON.stringify(consolidado));
+      } catch (e) {}
+
+      console.log(`[Atendi MCP] ✅ Contexto comercial sincronizado (${servicosAtivos.length} serviços ativos, campanha: ${consolidado.campanhaAtiva || "padrão"}).`);
+      return consolidado;
+    } catch (err) {
+      console.warn("[Atendi MCP] Falha ao sincronizar contexto comercial:", err);
+      return contextoComercialMemoria || { conectado: false, servicosAtivos: [], campanhasVigentes: [] };
+    } finally {
+      promessaContextoEmAndamento = null;
+    }
+  })();
+
+  return promessaContextoEmAndamento;
 }

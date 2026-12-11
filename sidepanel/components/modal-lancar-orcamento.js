@@ -477,92 +477,100 @@ export function inicializarModalLancamentoOrcamento() {
       const app = state.selectedAppointment;
       const clienteNome = app?.clienteNome || "Cliente";
       const telefone = app?.telefone || "";
+      const email = app?.email || "";
+      const aplicadoraNomeSessao = (app?.profissional || state.currentUserName || "Aplicadora").trim();
 
-      // Estrutura rapidamente em segundo plano
-      const dadosEstruturados = await estruturarOrcamentoPorIa({
-        textoTranscrito: texto,
+      // 1. Estrutura o relato com IA (se a IA falhar, usa extração determinística e AINDA envia ao CRM)
+      let dadosEstruturados = null;
+      try {
+        dadosEstruturados = await estruturarOrcamentoPorIa({
+          textoTranscrito: texto,
+          clienteNome,
+          pacotesAtuais: (state.todosPacotesCliente || []).map(p => p.nomePlano || p.servico).filter(Boolean)
+        });
+      } catch (iaErr) {
+        console.warn("[Orçamento] IA indisponível, usando extração local:", iaErr);
+        let valorFallbackNum = 0;
+        let condFallback = "";
+        const matchParcelas = texto.match(/(\d{1,2})\s*(?:x|vezes(?:\s*de)?|de)\s*(?:R\$\s*)?(\d+(?:[.,]\d{1,2})?)/i);
+        if (matchParcelas) {
+          const qtd = parseInt(matchParcelas[1], 10) || 1;
+          const unit = parseFloat(matchParcelas[2].replace(",", ".")) || 0;
+          valorFallbackNum = Math.round(qtd * unit * 100) / 100;
+          condFallback = `${qtd}x de ${unit.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}`;
+        }
+        dadosEstruturados = {
+          nomePlano: texto.length > 60 ? `${texto.slice(0, 57)}...` : texto,
+          valorTotalNumerico: valorFallbackNum,
+          valorEstimado: valorFallbackNum > 0 ? valorFallbackNum.toLocaleString("pt-BR", { style: "currency", currency: "BRL" }) : "A definir",
+          condicaoPagamento: condFallback,
+          areas: [],
+          sessoes: 0,
+          resumoMaca: texto
+        };
+      }
+
+      // 2. Envia obrigatoriamente ao Atendi CRM (/api/crm/cards)
+      const crmResult = await registrarOportunidadeNoAtendiCrm({
         clienteNome,
-        pacotesAtuais: (state.todosPacotesCliente || []).map(p => p.nomePlano || p.servico).filter(Boolean)
+        telefone,
+        email,
+        nomePlano: dadosEstruturados.nomePlano || texto,
+        valorEstimado: (typeof dadosEstruturados.valorTotalNumerico === "number" && dadosEstruturados.valorTotalNumerico > 0)
+          ? dadosEstruturados.valorTotalNumerico
+          : (dadosEstruturados.valorEstimado || 0),
+        condicaoPagamento: dadosEstruturados.condicaoPagamento || "",
+        areasMencionadas: dadosEstruturados.areas || [],
+        sessoes: dadosEstruturados.sessoes || 0,
+        resumoMaca: dadosEstruturados.resumoMaca || "",
+        relatoTexto: texto,
+        aplicadoraNome: aplicadoraNomeSessao
       });
 
-      // Salva no estado local e na lista de oportunidades
+      if (!crmResult?.sucesso) {
+        throw new Error("O Atendi CRM não confirmou o registro do card.");
+      }
+
+      // 3. Salva no estado local (se callback fornecido)
       if (typeof callbackSalvar === "function") {
         callbackSalvar(dadosEstruturados);
       }
 
-      // Sincroniza com o Atendi CRM
-      let crmMsg = "";
-      let tituloCrmConfirmado = "";
-      let crmResult = null;
-      const aplicadoraNomeSessao = (app?.profissional || state.currentUserName || "Aplicadora").trim();
-
-      try {
-        crmResult = await registrarOportunidadeNoAtendiCrm({
-          clienteNome,
-          telefone,
-          nomePlano: dadosEstruturados.nomePlano || texto,
-          valorEstimado: (typeof dadosEstruturados.valorTotalNumerico === "number" && dadosEstruturados.valorTotalNumerico > 0)
-            ? dadosEstruturados.valorTotalNumerico
-            : (dadosEstruturados.valorEstimado || 0),
-          condicaoPagamento: dadosEstruturados.condicaoPagamento || "",
-          areasMencionadas: dadosEstruturados.areas || [],
-          sessoes: dadosEstruturados.sessoes || 0,
-          resumoMaca: dadosEstruturados.resumoMaca || "",
-          relatoTexto: texto,
-          aplicadoraNome: aplicadoraNomeSessao
-        });
-        if (crmResult?.sucesso) {
-          tituloCrmConfirmado = crmResult.titulo;
-          crmMsg = `\n🚀 Enviado para o Atendi CRM:\n📌 ${crmResult.titulo} (Etapa: Orçamento Gerado)`;
-        }
-      } catch (crmErr) {
-        console.warn("[Atendi CRM] Falha ao enviar para CRM:", crmErr);
-      }
-
-      const tituloExibicao = tituloCrmConfirmado || `Cabine - ${dadosEstruturados.nomePlano || texto} — ${clienteNome.split(" ")[0].trim()}`;
-      const valorFinalFormatado = crmResult?.valorFormatado || dadosEstruturados.valorEstimado || "A definir";
-      const aplicadoraExibicao = crmResult?.aplicadoraNome || aplicadoraNomeSessao;
+      const tituloExibicao = crmResult.titulo || `Cabine - ${dadosEstruturados.nomePlano || texto} — ${clienteNome.split(" ")[0].trim()}`;
+      const valorFinalFormatado = crmResult.valorFormatado || dadosEstruturados.valorEstimado || "A definir";
+      const aplicadoraExibicao = crmResult.aplicadoraNome || aplicadoraNomeSessao;
 
       fecharModalLancamentoOrcamento();
 
-      // Exibe Popup Elegante com todos os detalhes da oportunidade criada exatamente como chega no Atendi CRM
+      window.dispatchEvent(new CustomEvent("belle:orcamento-lancado", {
+        detail: {
+          codCliente: app?.codCliente || "",
+          codAgendamento: app?.codConsulta || app?.id || "",
+          oportunidadeId: crmResult.oportunidadeId || null,
+          contatoId: crmResult.contatoId || null,
+          titulo: tituloExibicao,
+          valorNumerico: crmResult.valorNumerico || 0,
+          valorFormatado: valorFinalFormatado,
+          resumoConversa: dadosEstruturados.resumoMaca || texto || ""
+        }
+      }));
+
+      // Exibe Popup Elegante com todos os detalhes da oportunidade criada no Atendi CRM
       exibirPopupSucessoOrcamento({
         titulo: tituloExibicao,
         clienteNome: clienteNome,
         valorFormatado: valorFinalFormatado,
         condicaoPagamento: dadosEstruturados.condicaoPagamento || "",
-        funilNome: crmResult?.funilNome || "Vendas",
-        etapaNome: crmResult?.etapaNome || "Orçamento Gerado",
-        unidadeNome: crmResult?.unidadeNome || state.currentClinicaNome || "Linhares",
+        funilNome: crmResult.funilNome || "Revenda",
+        etapaNome: crmResult.etapaNome || "Orçamento Gerado",
+        unidadeNome: crmResult.unidadeNome || state.currentClinicaNome || "Aracruz",
         aplicadoraNome: aplicadoraExibicao,
         resumoConversa: dadosEstruturados.resumoMaca || texto
       });
     } catch (err) {
-      console.warn("[Orçamento] Erro ao estruturar:", err);
-      fecharModalLancamentoOrcamento();
-
-      // Extrai determinístico caso a IA falhe totalmente
-      let valFallback = "A definir";
-      let condFallback = "";
-      const matchParcelas = texto.match(/(\d{1,2})\s*(?:x|vezes(?:\s*de)?|de)\s*(?:R\$\s*)?(\d+(?:[.,]\d{1,2})?)/i);
-      if (matchParcelas) {
-        const qtd = parseInt(matchParcelas[1], 10) || 1;
-        const unit = parseFloat(matchParcelas[2].replace(",", ".")) || 0;
-        const tot = Math.round(qtd * unit * 100) / 100;
-        valFallback = tot.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-        condFallback = `${qtd}x de ${unit.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}`;
-      }
-
-      exibirPopupSucessoOrcamento({
-        titulo: `Cabine - Orçamento de Tratamento a Laser`,
-        clienteNome: state.selectedAppointment?.clienteNome || "Cliente",
-        valorFormatado: valFallback,
-        condicaoPagamento: condFallback,
-        funilNome: "Vendas",
-        etapaNome: "Orçamento Gerado",
-        unidadeNome: "Unidade",
-        resumoConversa: texto
-      });
+      console.error("[Orçamento] Falha ao enviar para o Atendi CRM:", err);
+      const msg = err?.message || "Não foi possível enviar o orçamento ao CRM. Verifique a conexão e tente novamente.";
+      atualizarUIGravacao(false, msg, true);
     } finally {
       if (loading) loading.style.display = "none";
       if (btnSalvar) btnSalvar.disabled = false;
